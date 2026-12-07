@@ -34,6 +34,10 @@ sleep 1
 cd "$HOME" || cd /tmp
 /opt/wb/app/workbuddy --no-sandbox --disable-gpu --disable-dev-shm-usage \
   >> /opt/wb/logs/workbuddy.log 2>&1 &
+APP_PID=$!
 
-# 会话保持：客户端退出则整个会话结束，交给 restart 策略
-wait
+# 会话保持：只等客户端本身
+# 不能用裸 wait：fcitx5 -d 这类会因为自己 daemonize 而立刻退出，
+# 裸 wait 会把会话一起结束掉（表现为桌面刚起来就消失、容器反复重启）
+wait "$APP_PID"
+echo "[xstartup] workbuddy 退出，结束会话" >> /opt/wb/logs/workbuddy.log

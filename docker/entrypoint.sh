@@ -213,7 +213,11 @@ if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ] && ! command -v node >/dev/nul
 elif [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
   INBOX="$APP_HOME/inbox" UPLOAD_PORT="$UPLOAD_PORT" nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
     > "$APP_HOME/logs/upload.log" 2>&1 &
-  log "收件箱：http://<主机IP>:${UPLOAD_PUBLIC_PORT}/  →  $APP_HOME/inbox"
+  if [ "${UPLOAD_UI_DISABLED:-0}" = "1" ]; then
+    log "收件箱（未发布上传端口）：$APP_HOME/inbox"
+  else
+    log "收件箱：http://<主机IP>:${UPLOAD_PUBLIC_PORT}/  →  $APP_HOME/inbox"
+  fi
 fi
 
 # 给 KasmVNC 界面注入一个「传文件」悬浮按钮（不改它源码，只在入口页挂一段脚本）
@@ -372,7 +376,7 @@ xvnc_alive() { [ -n "$(xvnc_pids)" ]; }
 
 reset_x_display() {
   local d="${1#:}" pids
-  kasmvncserver -kill ":$d" >/dev/null 2>&1 || true
+  timeout 5 kasmvncserver -kill ":$d" >/dev/null 2>&1 || true   # 加超时：-kill 也可能挂住
   pids="$(xvnc_pids)"
   [ -n "$pids" ] && kill $pids 2>/dev/null || true
   rm -f "/tmp/.X${d}-lock" "/tmp/.X11-unix/X${d}" "$HOME/.vnc/"*.pid 2>/dev/null || true
@@ -382,7 +386,7 @@ reset_x_display :1
 # 收到停止信号时优雅收尾：社区反复踩的坑就是容器被 SIGTERM 杀掉后留锁，下次起不来
 cleanup_on_exit() {
   log "收到停止信号，关闭 KasmVNC 会话并清理 X 锁"
-  kasmvncserver -kill :1 >/dev/null 2>&1 || true
+  timeout 5 kasmvncserver -kill :1 >/dev/null 2>&1 || true
   local pids; pids="$(xvnc_pids)"
   [ -n "$pids" ] && kill $pids 2>/dev/null || true
   rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 "$HOME/.vnc/"*.pid 2>/dev/null || true
@@ -392,16 +396,30 @@ trap cleanup_on_exit TERM INT
 
 log "执行：kasmvncserver :1 -geometry $GEOMETRY -depth 24"
 set +e
-kasmvncserver :1 -geometry "$GEOMETRY" -depth 24 > "$APP_HOME/logs/kasmvnc-start.log" 2>&1
+# 加超时：KasmVNC 偶发在启动阶段挂住（不返回也不报错），
+# 没有超时的话日志会永远停在上面这一行，外部只能看到「非正常」
+timeout 30 kasmvncserver :1 -geometry "$GEOMETRY" -depth 24 > "$APP_HOME/logs/kasmvnc-start.log" 2>&1
 KASM_RC=$?
 set -e
 log "kasmvncserver 返回码=${KASM_RC}"
-if [ "$KASM_RC" -ne 0 ]; then
-  log "错误：KasmVNC 启动失败，见 $APP_HOME/logs/kasmvnc-start.log"
-  tail -n 15 "$APP_HOME/logs/kasmvnc-start.log" 2>/dev/null | while IFS= read -r line; do log "  | $line"; done
+if [ "$KASM_RC" -eq 124 ]; then
+  log "警告：kasmvncserver 30 秒未返回，正在检查 Xvnc 是否已起"
+fi
+
+# 等 Xvnc 真正就绪（最多 15 秒），而不是只看命令返回码
+i=0
+while [ "$i" -lt 15 ]; do
+  [ -n "$(xvnc_pids)" ] && break
+  i=$((i + 1)); sleep 1
+done
+
+if [ -z "$(xvnc_pids)" ]; then
+  log "错误：Xvnc 未启动（kasmvncserver 返回码 ${KASM_RC}），原因见下"
+  tail -n 25 "$APP_HOME/logs/kasmvnc-start.log" 2>/dev/null | while IFS= read -r line; do log "  | $line"; done
+  log "提示：把上面几行连同 docker inspect 的 exit/oom 一起发回来即可定位"
   exit 1
 fi
-log "KasmVNC 进程检查：Xvnc=$(xvnc_pids | tr '\n' ' ')"
+log "KasmVNC 进程检查：Xvnc=$(xvnc_pids | tr '\n' ' ')（等待 ${i}s）"
 
 # ---------- 8) 就绪 ----------
 log "桌面已就绪：http://<主机IP>:${DESKTOP_PUBLIC_PORT}/  （用户 ${VNC_USER}，密码见上；容器内 ${KASM_PORT}）"
