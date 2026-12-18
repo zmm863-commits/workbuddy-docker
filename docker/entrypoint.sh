@@ -29,7 +29,7 @@
 #
 #   APP_READONLY=on     把客户端目录设为只读，防止自动更新写坏程序
 #   APT_MIRROR          仅"非镜像运行"时才会用到；预构建镜像里依赖已装好，此值无效
-#   KASM_DEB_URL        KasmVNC 安装包地址；同样只在非预构建环境下使用
+#   KASM_DEB_URL        KasmVNC 安装包地址；留空=按架构取官方包（amd64/arm64）；同样只在非预构建环境下使用
 # ------------------------------------------------------------
 set -Eeuo pipefail
 
@@ -57,7 +57,7 @@ esac
 APT_MIRROR="${APT_MIRROR:-}"
 VNC_USER="${VNC_USER:-root}"              # 登录用户名（Basic 认证），默认 root
 VNC_PASSWORD="${VNC_PASSWORD:-}"
-KASM_DEB_URL="${KASM_DEB_URL:-https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_debian_bookworm_1.5.2_amd64.deb}"
+KASM_DEB_URL="${KASM_DEB_URL:-}"   # 留空 = 按架构取官方 v1.5.2 包（amd64 / arm64）
 KASM_DEB_MIRROR="${KASM_DEB_MIRROR:-}"
 
 export APP_HOME DISPLAY=:1 HOME="$APP_HOME/home"
@@ -221,7 +221,8 @@ fi
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ] && ! command -v node >/dev/null 2>&1; then
   log "警告：容器里没有 node，跳过收件箱上传页（文件仍可通过 SMB 收件箱传输）"
 elif [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
-  INBOX="$APP_HOME/inbox" UPLOAD_PORT="$UPLOAD_PORT" nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
+  INBOX="$APP_HOME/inbox" UPLOAD_PORT="$UPLOAD_PORT" DESKTOP_PUBLIC_PORT="$DESKTOP_PUBLIC_PORT" \
+    nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
     > "$APP_HOME/logs/upload.log" 2>&1 &
   if [ "${UPLOAD_UI_DISABLED:-0}" = "1" ]; then
     log "收件箱（未发布上传端口）：$APP_HOME/inbox"
@@ -283,8 +284,6 @@ if [ -z "$VNC_PASSWORD" ]; then
   else
     VNC_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-12)"
   fi
-  echo "$VNC_PASSWORD" > "$APP_HOME/state/vnc-password.txt"
-  chmod 600 "$APP_HOME/state/vnc-password.txt"
   log "未设 VNC_PASSWORD，已随机生成：$VNC_PASSWORD"
 fi
 # 统一落盘：健康检查要读它，忘了密码也能从这里找
@@ -300,6 +299,13 @@ if ! command -v kasmvncserver >/dev/null; then
       || DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq >/dev/null 2>&1 || true
   else
     log "安装 KasmVNC（约 3MB）"
+    if [ -z "$KASM_DEB_URL" ]; then
+      case "$(uname -m)" in
+        aarch64|arm64) KASM_ARCH=arm64 ;;
+        *)             KASM_ARCH=amd64 ;;
+      esac
+      KASM_DEB_URL="https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_debian_bookworm_1.5.2_${KASM_ARCH}.deb"
+    fi
     for url in "$KASM_DEB_URL" ${KASM_DEB_MIRROR:+"$KASM_DEB_MIRROR"}; do
       if curl -fL --retry 2 --connect-timeout 15 -o /tmp/kasmvnc.deb "$url"; then
         dpkg -i /tmp/kasmvnc.deb >/dev/null 2>&1 \

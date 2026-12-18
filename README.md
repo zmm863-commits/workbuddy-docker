@@ -17,7 +17,7 @@
 | 大容量目录 | `./workspace` 挂到 `/opt/wb/workspace`，客户端「选择工作空间」可选它 |
 | 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查；关掉浏览器不影响它 |
 | 性能可调 | `lite` / `balanced` / `quality` 三档，按 NAS 的 CPU 在流畅度与清晰度之间取舍 |
-| 多架构 | x86_64 与 ARM64 都支持（官方两种包都有） |
+| 多架构 | x86_64 与 ARM64 都支持（官方客户端与 KasmVNC 都按架构取包） |
 | 长卷 LongScroll | 自带 WorkBuddy Skill：四段式工作笔记、交接锚点、窗口 BM25 回查、固定规则与脱敏（[复刻说明](docs/长卷复刻说明.md)） |
 
 ## 快速开始
@@ -25,11 +25,12 @@
 需要 Docker + Compose，能访问 Docker Hub 与 `download.codebuddy.cn`。
 
 ```bash
-# 1. 解压到一个目录
+# 1. 解压到一个目录（tar.gz 或 zip 都行）
 mkdir -p /你的/路径/workbuddy && cd /你的/路径/workbuddy
-unzip workbuddy-client-deploy.zip --strip-components=1
+tar -xzf workbuddy-client-deploy.tar.gz --strip-components=1
+# zip 用法：unzip workbuddy-client-deploy.zip && cp -a workbuddy-client-deploy/. . && rm -rf workbuddy-client-deploy
 
-# 2. 设访问密码（也可直接改 compose 里的 VNC_PASSWORD）
+# 2. 设访问密码并建目录（省略 --password 会自动随机生成，写进 vnc-password.txt）
 bash install.sh --password '你的密码'
 
 # 3. 在 NAS 的「Docker → Compose → 新建项目」里：
@@ -56,7 +57,8 @@ bash install.sh --password '你的密码'
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `VNC_USER` / `VNC_PASSWORD` | `root` / `iloveppcat` | 访问账号；改用户名后旧账号立即失效 |
+| `VNC_USER` / `VNC_PASSWORD` | `root` / 空（随机生成） | 访问账号；密码留空时首次启动随机生成（写 `state/vnc-password.txt` 并打印在日志） |
+| `MAX_UPLOAD_MB` | `512` | 收件箱单次上传上限（MB）；流式落盘，不占内存 |
 | `PERF_PROFILE` | `balanced` | `lite`（2~6 画质/18fps）/ `balanced`（4~8/24fps）/ `quality`（6~9/30fps） |
 | `RESOLUTION` / `FIXED_RESOLUTION` | `1440x900` / 空 | 空则跟随浏览器窗口；填 `1280x800` 之类则固定 |
 | `DEB_PLATFORM` | `auto` | `auto` / `x64` / `arm64` |

@@ -16,6 +16,7 @@ cp -r "$ROOT"/docker/longscroll "$D/bootstrap/longscroll"
 cp "$ROOT"/deploy/install.sh "$D/"
 cp "$ROOT"/deploy/部署说明.md "$D/"
 cp "$ROOT"/docs/生态与扩展.md "$D/ECOLOGY.md"
+cp "$ROOT"/docs/长卷复刻说明.md "$D/长卷复刻说明.md"
 cp "$ROOT"/README.md "$D/"
 # 包里根目录的 Dockerfile 面向 bootstrap/ 布局，由根 Dockerfile 派生，避免两份漂移
 sed 's#^COPY docker/#COPY bootstrap/#' "$ROOT/Dockerfile" > "$D/Dockerfile"
@@ -42,6 +43,7 @@ pairs = [
     ('deploy/部署说明.md',          'DEPLOY.md'),
     ('README.md',                 'README.md'),
     ('docs/生态与扩展.md',          'ECOLOGY.md'),
+    ('docs/长卷复刻说明.md',        '长卷复刻说明.md'),
 ]
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for src, dst in pairs:

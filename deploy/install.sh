@@ -4,7 +4,7 @@
 #
 #   bash install.sh                       就地安装到当前（或部署包）目录
 #   bash install.sh /任意/目录            安装到指定目录
-#   bash install.sh --password 'MyPass'   指定访问密码
+#   bash install.sh --password 'MyPass'   指定访问密码（省略则随机生成）
 #   bash install.sh --start               装完直接 docker compose up -d
 #
 # 设计：不猜平台路径。只认「参数给的目标目录」或「脚本所在/当前目录」；
@@ -14,7 +14,7 @@ set -Eeuo pipefail
 
 TARGET=""
 START=0
-PASSWORD="iloveppcat"      # 预置密码
+PASSWORD=""              # 未指定则随机生成
 PASSWORD_EXPLICIT=0
 
 while [ $# -gt 0 ]; do
@@ -88,8 +88,7 @@ elif [ -f "$PASS_FILE" ]; then
 else
   PASS="$PASSWORD"; [ -n "$PASS" ] || PASS="$(gen_pass)"
   printf '%s\n' "$PASS" > "$PASS_FILE"; chmod 600 "$PASS_FILE"
-  log "访问密码：$PASS（已写入 vnc-password.txt）"
-  [ "$PASS" = "iloveppcat" ] && log "提示：这是预置密码，正式用建议 --password 换一个"
+  log "访问密码：$PASS（随机生成，已写入 vnc-password.txt）"
 fi
 sed -i "s#VNC_PASSWORD: \"[^\"]*\"#VNC_PASSWORD: \"$PASS\"#" docker-compose.yml
 

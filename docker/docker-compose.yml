@@ -34,7 +34,7 @@ services:
       # 已按 bootstrap/ 布局写好
       dockerfile: Dockerfile
     # 构建产物打这个 tag，重建/复用都认它
-    image: workbuddy-client:1.0.0
+    image: workbuddy-client:1.0.4
     # 固定容器名：日志、健康检查、脚本都按它写
     container_name: workbuddy-client
 
@@ -47,6 +47,8 @@ services:
     # 用 tini 当 1 号进程，回收僵尸进程
     # 反复重启后不会堆积
     init: true
+    # 停止时给 entrypoint 留足清理 X 锁的时间（默认 10s 可能不够）
+    stop_grace_period: 20s
 
     # ---- 端口映射 ----
     # 左边 = 浏览器访问的宿主端口
@@ -89,6 +91,10 @@ services:
       # 设成 "none" 则不发布、不显示按钮
       UPLOAD_PUBLIC_PORT: "23881"
 
+      # 收件箱单次上传上限（MB）
+      # 上传是流式直接落盘，不占内存
+      MAX_UPLOAD_MB: "512"
+
       # 客户端版本与平台
       # auto 按架构选，可强制 x64/arm64
       DEB_PLATFORM: "auto"
@@ -102,8 +108,10 @@ services:
       # 登录用户名，可改成任意名字
       # 改后旧用户名立即失效
       VNC_USER: "root"
-      # 登录密码，正式使用请改掉
-      VNC_PASSWORD: "iloveppcat"
+      # 登录密码：留空 = 首次启动随机生成
+      # 生成结果写入 state/vnc-password.txt，并打印在容器日志里
+      # 也可以自己填一个固定密码
+      VNC_PASSWORD: ""
 
     # ---- 持久化目录 ----
     # app 与 bootstrap 在镜像里

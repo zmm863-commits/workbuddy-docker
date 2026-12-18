@@ -6,7 +6,10 @@
  * 从宿主机把文件“拖进远程桌面窗口”在协议层就不存在。所以给一个网页：
  * 把文件拖到这个网页 → 落到容器内 /opt/wb/inbox → 在 WorkBuddy 的文件选择器里选它。
  *
- * 用法：INBOX=/opt/wb/inbox PORT=6082 node upload-server.mjs
+ * 用法：INBOX=/opt/wb/inbox PORT=6082 DESKTOP_PUBLIC_PORT=23880 node upload-server.mjs
+ *
+ * 上传采用「流式落盘」：不把整个请求缓存进内存，大文件（视频等）直接写入
+ * INBOX/.upload-*.part，完成后原子改名；失败/超限自动清理临时文件。
  */
 
 import http from 'node:http';
@@ -19,68 +22,23 @@ const PORT = Number(process.env.UPLOAD_PORT || process.env.PORT || 6082);
 const HOST = process.env.UPLOAD_HOST || '0.0.0.0';
 const INBOX = process.env.INBOX || '/opt/wb/inbox';
 const MAX_BYTES = Number(process.env.MAX_UPLOAD_MB || 512) * 1024 * 1024;
+const DESKTOP_PUBLIC_PORT = String(process.env.DESKTOP_PUBLIC_PORT || '23880');
+const FIELD_MAX = 64 * 1024;
 
 fs.mkdirSync(INBOX, { recursive: true });
+// 清理上次异常退出遗留的半成品临时文件（>1 天）
+for (const f of await fsp.readdir(INBOX).catch(() => [])) {
+  if (!f.startsWith('.upload-') || !f.endsWith('.part')) continue;
+  const p = path.join(INBOX, f);
+  const st = await fsp.stat(p).catch(() => null);
+  if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) await fsp.unlink(p).catch(() => {});
+}
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
-/** 最小 multipart 解析：够用即可，不引依赖 */
-function parseMultipart(buf, contentType) {
-  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType || '');
-  const boundary = (m?.[1] || m?.[2] || '').trim();
-  if (!boundary) return { fields: {}, files: [] };
-  const delim = Buffer.from(`--${boundary}`);
-  const parts = [];
-  let idx = buf.indexOf(delim);
-  while (idx !== -1) {
-    const start = idx + delim.length;
-    const next = buf.indexOf(delim, start);
-    if (next === -1) break;
-    let chunk = buf.subarray(start, next);
-    if (chunk[0] === 0x0d && chunk[1] === 0x0a) chunk = chunk.subarray(2);
-    if (chunk.length >= 2 && chunk[chunk.length - 2] === 0x0d && chunk[chunk.length - 1] === 0x0a) {
-      chunk = chunk.subarray(0, chunk.length - 2);
-    }
-    parts.push(chunk);
-    idx = next;
-  }
-  const fields = {};
-  const files = [];
-  for (const part of parts) {
-    const sep = part.indexOf('\r\n\r\n');
-    if (sep === -1) continue;
-    const head = part.subarray(0, sep).toString('utf8');
-    const data = part.subarray(sep + 4);
-    const name = /name="([^"]*)"/i.exec(head)?.[1] || '';
-    const filename = /filename="([^"]*)"/i.exec(head)?.[1];
-    if (filename !== undefined) {
-      files.push({ field: name, filename, data });
-    } else {
-      fields[name] = data.toString('utf8');
-    }
-  }
-  return { fields, files };
-}
-
-const readBody = (req, limit = MAX_BYTES) =>
-  new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > limit) {
-        req.destroy();
-        reject(Object.assign(new Error('文件过大'), { status: 413 }));
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
-
 const json = (res, status, obj) => {
   const b = Buffer.from(JSON.stringify(obj));
+  if (res.headersSent || res.writableEnded) return;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': b.length,
@@ -88,6 +46,153 @@ const json = (res, status, obj) => {
   });
   res.end(b);
 };
+
+function sanitizeName(filename) {
+  const base = path.basename(String(filename || 'file').replace(/\\/g, '/'));
+  const cleaned = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 120);
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'file';
+}
+
+/**
+ * 流式接收 multipart/form-data，文件直接写到 INBOX 下的临时文件。
+ * 整个过程内存峰值只与「头部大小 + 边界长度」相关，不随文件大小增长。
+ */
+async function receiveUpload(req, res, ct) {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(ct || '');
+  const boundary = (m?.[1] || m?.[2] || '').trim();
+  if (!boundary) return json(res, 400, { ok: false, error: 'multipart 缺少 boundary' });
+
+  const first = Buffer.from('--' + boundary);
+  const delim = Buffer.from('\r\n--' + boundary);
+  let buf = Buffer.alloc(0);
+  let state = 'preamble';      // preamble → afterBoundary → headers → body → done
+  let cur = null;              // 当前 part：{ isFile, filename, name, ws, tmp, size, chunks }
+  let err = null;
+  let total = 0;
+  const temps = [];
+  const files = [];            // 已写完的临时文件 { filename, tmp, size }
+
+  const fail = (status, message) => { if (!err) err = { status, message }; };
+
+  async function writeBody(chunk) {
+    if (!chunk.length || err) return;
+    total += chunk.length; cur.size += chunk.length;
+    if (total > MAX_BYTES) { fail(413, `文件过大（上限 ${Math.round(MAX_BYTES / 1024 / 1024)}MB，可用 MAX_UPLOAD_MB 调整）`); return; }
+    if (cur.isFile) {
+      if (!cur.ws.write(chunk)) {
+        await new Promise((resolve) => {
+          const done = () => { cur.ws.off('drain', done); cur.ws.off('error', done); cur.ws.off('close', done); resolve(); };
+          cur.ws.once('drain', done); cur.ws.once('error', done); cur.ws.once('close', done);
+        });
+      }
+    } else {
+      if (cur.size > FIELD_MAX) { fail(400, '表单字段过大'); return; }
+      cur.chunks.push(Buffer.from(chunk));
+    }
+  }
+
+  async function finishCur() {
+    const c = cur; cur = null;
+    if (!c) return;
+    if (c.isFile) {
+      if (!c.wsErr && !c.ws.destroyed) {
+        await new Promise((resolve) => { c.ws.once('error', () => resolve()); c.ws.end(() => resolve()); });
+      }
+      if (!err && !c.wsErr) files.push({ filename: c.filename, tmp: c.tmp, size: c.size });
+    } else if (!err) {
+      c.chunks = []; // 表单字段（name 等）目前不使用，丢弃避免占内存
+    }
+  }
+
+  async function processBuffer() {
+    for (;;) {
+      if (err || state === 'done') { buf = Buffer.alloc(0); return; }
+      if (state === 'preamble') {
+        const i = buf.indexOf(first);
+        if (i === -1) { buf = buf.slice(Math.max(0, buf.length - first.length + 1)); return; }
+        buf = buf.slice(i + first.length);
+        state = 'afterBoundary';
+        continue;
+      }
+      if (state === 'afterBoundary') {
+        if (buf.length < 2) return;
+        if (buf[0] === 0x2d && buf[1] === 0x2d) { state = 'done'; return; }          // 结束：--boundary--
+        if (buf[0] === 0x0d && buf[1] === 0x0a) { buf = buf.slice(2); state = 'headers'; continue; }
+        fail(400, 'multipart 边界格式错误'); state = 'done'; return;
+      }
+      if (state === 'headers') {
+        const i = buf.indexOf('\r\n\r\n');
+        if (i === -1) { if (buf.length > 64 * 1024) { fail(400, 'multipart 头部过大'); state = 'done'; } return; }
+        const headText = buf.subarray(0, i).toString('utf8');
+        buf = buf.slice(i + 4);
+        const cd = /content-disposition:\s*form-data;?([^\r\n]*)/i.exec(headText)?.[1] || '';
+        const name = /name="([^"]*)"/i.exec(cd)?.[1] || '';
+        const filename = /filename="([^"]*)"/i.exec(cd)?.[1];
+        if (filename !== undefined) {
+          const tmp = path.join(INBOX, `.upload-${crypto.randomBytes(8).toString('hex')}.part`);
+          const ws = fs.createWriteStream(tmp, { flags: 'wx' });
+          const c = { isFile: true, filename, name, ws, tmp, size: 0, wsErr: null };
+          ws.on('error', (e) => { c.wsErr = e; fail(500, '写入失败：' + e.message); });
+          temps.push(tmp);
+          cur = c;
+        } else {
+          cur = { isFile: false, name, size: 0, chunks: [] };
+        }
+        state = 'body';
+        continue;
+      }
+      if (state === 'body') {
+        if (!cur) { state = 'afterBoundary'; continue; }
+        const i = buf.indexOf(delim);
+        if (i === -1) {
+          const safe = buf.length - delim.length + 1;
+          if (safe > 0) { await writeBody(buf.subarray(0, safe)); buf = buf.slice(safe); }
+          return;
+        }
+        if (i > 0) await writeBody(buf.subarray(0, i));
+        buf = buf.slice(i + delim.length);
+        await finishCur();
+        state = 'afterBoundary';
+        continue;
+      }
+    }
+  }
+
+  try {
+    for await (const chunk of req) {
+      if (err || state === 'done') continue;   // 继续把剩余请求体读掉，避免客户端看到连接重置
+      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+      await processBuffer();
+    }
+    if (!err && state !== 'done') fail(400, 'multipart 未正常结束');
+  } catch (e) {
+    fail(500, '上传中断：' + e.message);
+  }
+  if (cur) { try { cur.ws?.end(); } catch {} cur = null; }
+
+  const cleanup = async () => { for (const t of temps) await fsp.unlink(t).catch(() => {}); };
+
+  if (!err && files.length === 0) err = { status: 400, message: '没有收到文件' };
+  if (err) { await cleanup(); log('上传失败：', err.message); return json(res, err.status, { ok: false, error: err.message }); }
+
+  const saved = [];
+  try {
+    for (const f of files) {
+      const base = sanitizeName(f.filename);
+      const ext = path.extname(base);
+      const stem = base.slice(0, base.length - ext.length) || 'file';
+      let name = base;
+      for (let i = 1; fs.existsSync(path.join(INBOX, name)); i++) name = `${stem}-${i + 1}${ext}`;
+      await fsp.rename(f.tmp, path.join(INBOX, name));
+      saved.push({ name, size: f.size });
+      log(`收到文件 ${name} (${humanSize(f.size)})`);
+    }
+  } catch (e) {
+    await cleanup();
+    return json(res, 500, { ok: false, error: '保存失败：' + e.message });
+  }
+  json(res, 200, { ok: true, files: saved, inbox: INBOX });
+}
 
 const PAGE = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -137,7 +242,8 @@ const PAGE = `<!doctype html>
 </main>
 <script>
 const drop=document.getElementById('drop'), input=document.getElementById('file'), list=document.getElementById('list'), msg=document.getElementById('msg');
-document.getElementById('toDesktop').onclick=(e)=>{e.preventDefault();window.open('http://'+location.hostname+':8444/','_blank')};
+const DESKTOP_PORT='${DESKTOP_PUBLIC_PORT}';
+document.getElementById('toDesktop').onclick=(e)=>{e.preventDefault();window.open('http://'+location.hostname+':'+DESKTOP_PORT+'/','_blank')};
 drop.onclick=()=>input.click();
 input.onchange=()=>send([...input.files]);
 ['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('hot')}));
@@ -180,7 +286,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname === '/' && req.method === 'GET') {
       const b = Buffer.from(PAGE);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': b.length });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': b.length, 'Cache-Control': 'no-store' });
       return res.end(b);
     }
 
@@ -202,22 +308,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/upload' && req.method === 'POST') {
       const ct = req.headers['content-type'] || '';
       if (!ct.startsWith('multipart/form-data')) return json(res, 400, { ok: false, error: '需要 multipart/form-data' });
-      const buf = await readBody(req);
-      const { files } = parseMultipart(buf, ct);
-      if (!files.length) return json(res, 400, { ok: false, error: '没有收到文件' });
-      const saved = [];
-      for (const f of files) {
-        const base = path.basename(f.filename || 'file').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
-        let name = base;
-        let i = 1;
-        const ext = path.extname(base);
-        const stem = path.basename(base, ext);
-        while (fs.existsSync(path.join(INBOX, name))) name = `${stem}-${++i}${ext}`;
-        await fsp.writeFile(path.join(INBOX, name), f.data);
-        saved.push({ name, size: f.data.length });
-        log(`收到文件 ${name} (${humanSize(f.data.length)})`);
-      }
-      return json(res, 200, { ok: true, files: saved, inbox: INBOX });
+      return await receiveUpload(req, res, ct);
     }
 
     return json(res, 404, { ok: false, error: 'not_found' });

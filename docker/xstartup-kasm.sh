@@ -16,8 +16,6 @@ touch "$HOME/.fluxbox/init"
 sed -i '/^session\.screen0\.rootCommand:/d' "$HOME/.fluxbox/init" 2>/dev/null || true
 echo 'session.screen0.rootCommand: /bin/true' >> "$HOME/.fluxbox/init"
 
-# 先清掉 fluxbox 可能弹出的壁纸报错，再给一个纯色背景
-echo 'session.screen0.rootCommand: /bin/true' >> "$HOME/.fluxbox/init" 2>/dev/null || true
 fluxbox > /opt/wb/logs/fluxbox.log 2>&1 &
 sleep 1
 command -v xsetroot >/dev/null && xsetroot -solid '#20242a' 2>/dev/null || true

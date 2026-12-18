@@ -24,10 +24,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ---- 2) KasmVNC（远程桌面）----
-ARG KASM_URL=https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_debian_bookworm_1.5.2_amd64.deb
-RUN apt-get update \
-    && curl -fL --retry 3 --no-progress-meter -o /tmp/kasmvnc.deb "$KASM_URL" \
-    && (dpkg -i /tmp/kasmvnc.deb || apt-get -f install -y) \
+# 官方同时提供 amd64 / arm64 包：按 buildx 的 TARGETARCH 选择，也可用 KASM_URL 覆盖
+ARG TARGETARCH=amd64
+ARG KASM_VERSION=1.5.2
+ARG KASM_URL=""
+RUN set -e; \
+    case "${TARGETARCH}" in amd64) KASM_ARCH=amd64 ;; arm64) KASM_ARCH=arm64 ;; \
+      *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; esac; \
+    URL="${KASM_URL:-https://github.com/kasmtech/KasmVNC/releases/download/v${KASM_VERSION}/kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb}"; \
+    echo "KasmVNC 包：$URL"; \
+    apt-get update -qq \
+    && curl -fL --retry 3 --no-progress-meter -o /tmp/kasmvnc.deb "$URL" \
+    && (dpkg -i /tmp/kasmvnc.deb || apt-get -f install -y -qq) \
     && rm -f /tmp/kasmvnc.deb \
     && rm -rf /var/lib/apt/lists/* \
     && command -v kasmvncserver
@@ -35,8 +43,7 @@ RUN apt-get update \
 # ---- 3) 官方 WorkBuddy 客户端（构建时自动取最新版 + 强制校验 sha256）----
 # 官方下载页只写“请到系统应用商店下载”，但更新接口会给出 url 与 sha256hash：
 #   https://copilot.tencent.com/v2/update?platform=workbuddy-linux-{x64,arm64}-deb
-# 因此这里不写死版本号；TARGETARCH 由 buildx 自动提供（docker build --platform 也会设置）。
-ARG TARGETARCH=amd64
+# 因此这里不写死版本号；TARGETARCH 由 buildx 自动提供（docker build --platform 也会设置，上面已声明）。
 ARG DEB_PLATFORM=""          # 显式指定 x64|arm64；留空则按 TARGETARCH 推断
 ARG DEB_URL=""
 ARG DEB_SHA256=""
