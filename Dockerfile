@@ -75,13 +75,15 @@ COPY docker/xstartup-kasm.sh   /opt/wb/bootstrap/xstartup-kasm.sh
 COPY docker/upload-server.mjs  /opt/wb/bootstrap/upload-server.mjs
 COPY docker/healthcheck.sh     /opt/wb/bootstrap/healthcheck.sh
 COPY docker/fcitx5-profile     /opt/wb/bootstrap/fcitx5-profile
+COPY docker/longscroll/         /opt/wb/bootstrap/longscroll/
 
 # 标记：依赖已就绪（卷里没有 state 时也不重装，entrypoint 会按“能力探测”判断）
 RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh \
-    && mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox \
+      /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs \
+    && mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace \
     && printf 'baked\n' > /opt/wb/state/apt.done
 
-VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox"]
+VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]
 EXPOSE 8444 6082
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

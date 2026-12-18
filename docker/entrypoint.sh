@@ -97,7 +97,7 @@ resolve_deb() {
   return 1
 }
 
-mkdir -p "$APP_HOME"/{app,home,run,logs,state,inbox}
+mkdir -p "$APP_HOME"/{app,home,run,logs,state,inbox,workspace}
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 
 # ---------- 1) 系统依赖 ----------
@@ -208,6 +208,16 @@ command -v xdg-mime >/dev/null && xdg-mime default workbuddy.desktop x-scheme-ha
 
 # ---------- 5) 收件箱（VNC 没有文件通道，靠它把文件送进来） ----------
 ln -sfn "$APP_HOME/inbox" "$HOME/收件箱"
+# 大容量工作空间：在 WorkBuddy 输入框下方「选择工作空间」里指向 /opt/wb/workspace
+# 宿主机把 ./workspace 挂到 NAS 大容量共享目录即可（家目录里的「工作空间」是快捷方式）
+ln -sfn "$APP_HOME/workspace" "$HOME/工作空间"
+# WorkBuddy 技能：长卷 LongScroll · WorkBuddy 版（上下文管理）
+# 数据落在 $APP_HOME/workspace/.longscroll（NAS 大容量工作空间里）
+if [ -d "$APP_HOME/bootstrap/longscroll" ]; then
+  mkdir -p "$HOME/.workbuddy/skills"
+  ln -sfn "$APP_HOME/bootstrap/longscroll" "$HOME/.workbuddy/skills/longscroll"
+  log "已安装 WorkBuddy Skill：longscroll（长卷）→ $HOME/.workbuddy/skills/longscroll"
+fi
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ] && ! command -v node >/dev/null 2>&1; then
   log "警告：容器里没有 node，跳过收件箱上传页（文件仍可通过 SMB 收件箱传输）"
 elif [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
@@ -433,6 +443,7 @@ if [ "${UPLOAD_UI_DISABLED:-0}" = "1" ]; then
 else
   log "传文件：桌面右下角「📎 传文件」按钮，或直接开 http://<主机IP>:${UPLOAD_PUBLIC_PORT}/"
 fi
+log "数据目录：收件箱 $APP_HOME/inbox ｜ 工作空间 $APP_HOME/workspace（「选择工作空间」可选它）"
 log "输入中文：Ctrl+Space 切换"
 
 # 跟随 Xvnc 生命周期：不能用裸 wait —— 后台任务（上传页等）一退出就会把容器带走

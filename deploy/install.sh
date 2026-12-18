@@ -70,7 +70,7 @@ fi
 
 cd "$TARGET"
 [ -f docker-compose.yml ] || die "缺少 docker-compose.yml"
-mkdir -p inbox
+mkdir -p inbox workspace
 
 # ---------- 2) 密码 ----------
 PASS_FILE="$TARGET/vnc-password.txt"

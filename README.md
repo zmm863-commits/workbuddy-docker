@@ -14,9 +14,11 @@
 | 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，支持分辨率自适应 |
 | 中文输入 | 内置 fcitx5 拼音，`Ctrl+Space` 切换；双向复制粘贴 |
 | 传文件 | 桌面右下角「📎 传文件」上传页，文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
+| 大容量目录 | `./workspace` 挂到 `/opt/wb/workspace`，客户端「选择工作空间」可选它 |
 | 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查；关掉浏览器不影响它 |
 | 性能可调 | `lite` / `balanced` / `quality` 三档，按 NAS 的 CPU 在流畅度与清晰度之间取舍 |
 | 多架构 | x86_64 与 ARM64 都支持（官方两种包都有） |
+| 长卷 LongScroll | 自带 WorkBuddy Skill：四段式工作笔记、交接锚点、窗口 BM25 回查、固定规则与脱敏（[复刻说明](docs/长卷复刻说明.md)） |
 
 ## 快速开始
 
@@ -38,7 +40,7 @@ bash install.sh --password '你的密码'
 
 打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码 = `VNC_PASSWORD`，桌面里点 **Sign In** 扫码登录。
 
-完整步骤、配置项、排障见 **[部署说明](deploy/部署说明.md)**。
+完整步骤、配置项、排障见 **[部署说明](deploy/部署说明.md)**；想找现成 Skill、定时任务模板，或让 WorkBuddy 用上 NAS 大容量目录，见 **[生态与扩展](docs/生态与扩展.md)**。
 
 ## 截图
 
@@ -70,7 +72,7 @@ docker-compose.yml      # 唯一入口：创建项目时构建
 docker/                 # 容器内脚本与配置（entrypoint / KasmVNC / 输入法 / 上传页）
 deploy/部署说明.md       # 完整部署手册（架构、配置、调优、排障）
 deploy/install.sh       # 可选：生成密码、建 inbox
-docs/                   # 截图与工程说明
+docs/                   # 截图、工程说明、生态与扩展、长卷复刻说明
 scripts/pack.sh         # 打部署包
 ```
 

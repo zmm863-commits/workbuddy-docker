@@ -12,8 +12,10 @@ mkdir -p "$D/bootstrap"
 cp "$ROOT"/docker/{entrypoint.sh,kasmvnc.yaml,xstartup-kasm.sh,upload-server.mjs,fcitx5-profile,healthcheck.sh} "$D/bootstrap/"
 cp "$ROOT"/docker/docker-compose.yml "$D/"
 cp "$ROOT"/docker/docker-compose.autoheal.yml "$D/"          # 可选加固（叠加使用）
+cp -r "$ROOT"/docker/longscroll "$D/bootstrap/longscroll"
 cp "$ROOT"/deploy/install.sh "$D/"
 cp "$ROOT"/deploy/部署说明.md "$D/"
+cp "$ROOT"/docs/生态与扩展.md "$D/ECOLOGY.md"
 cp "$ROOT"/README.md "$D/"
 # 包里根目录的 Dockerfile 面向 bootstrap/ 布局，由根 Dockerfile 派生，避免两份漂移
 sed 's#^COPY docker/#COPY bootstrap/#' "$ROOT/Dockerfile" > "$D/Dockerfile"
@@ -39,10 +41,15 @@ pairs = [
     ('deploy/install.sh',         'install.sh'),
     ('deploy/部署说明.md',          'DEPLOY.md'),
     ('README.md',                 'README.md'),
+    ('docs/生态与扩展.md',          'ECOLOGY.md'),
 ]
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for src, dst in pairs:
         z.write(root / src, 'workbuddy-client-deploy/' + dst)
+    ls = root / 'docker/longscroll'
+    for p in sorted(ls.rglob('*')):
+        if p.is_file():
+            z.write(p, 'workbuddy-client-deploy/bootstrap/longscroll/' + p.relative_to(ls).as_posix())
     # Dockerfile：把 COPY docker/ 换成 COPY bootstrap/
     text = (root / 'Dockerfile').read_text(encoding='utf-8').replace('COPY docker/', 'COPY bootstrap/')
     z.writestr('workbuddy-client-deploy/Dockerfile', text)
