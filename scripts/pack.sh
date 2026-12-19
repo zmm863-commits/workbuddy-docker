@@ -8,7 +8,7 @@ ZIP="${ROOT}/deploy/workbuddy-client-deploy.zip"
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 D="$STAGE/workbuddy-client-deploy"
 
-mkdir -p "$D/bootstrap" "$D/docs" "$D/deploy"
+mkdir -p "$D/bootstrap" "$D/docs" "$D/deploy" "$D/scripts"
 # 容器内脚本（Dockerfile 里对应 COPY docker/…，包内改 COPY bootstrap/…）
 cp "$ROOT"/docker/{entrypoint.sh,kasmvnc.yaml,xstartup-kasm.sh,upload-server.mjs,fcitx5-profile,healthcheck.sh,parse-update.mjs,check-deps.mjs,wb-chromium,workbuddy.desktop} "$D/bootstrap/"
 cp -r "$ROOT"/docker/longscroll "$D/bootstrap/longscroll"
@@ -17,6 +17,7 @@ chmod +x "$D/bootstrap/wb-chromium"
 cp "$ROOT"/docker/docker-compose.yml "$D/"
 cp "$ROOT"/docker/docker-compose.autoheal.yml "$D/"          # 可选加固（叠加使用）
 cp "$ROOT"/deploy/install.sh "$D/"
+cp "$ROOT"/scripts/{backup.sh,build-image.sh,restart-daily.sh} "$D/scripts/"
 cp "$ROOT"/deploy/部署说明.md "$D/DEPLOY.md"
 cp "$ROOT"/deploy/部署说明.md "$D/deploy/部署说明.md"
 cp "$ROOT"/README.md "$D/"
@@ -50,6 +51,9 @@ pairs = [
     ('docker/docker-compose.yml', 'docker-compose.yml'),
     ('docker/docker-compose.autoheal.yml','docker-compose.autoheal.yml'),
     ('deploy/install.sh',         'install.sh'),
+    ('scripts/backup.sh',         'scripts/backup.sh'),
+    ('scripts/build-image.sh',    'scripts/build-image.sh'),
+    ('scripts/restart-daily.sh',  'scripts/restart-daily.sh'),
     ('deploy/部署说明.md',          'DEPLOY.md'),
     ('deploy/部署说明.md',          'deploy/部署说明.md'),
     ('README.md',                 'README.md'),
