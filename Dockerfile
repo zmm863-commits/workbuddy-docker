@@ -1,8 +1,17 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.0.0 .
-# 导出：docker save workbuddy-client:1.0.0 -o workbuddy-client-1.0.0.tar
+# 构建：docker build -t workbuddy-client:1.1.0 .
+# 导出：docker save workbuddy-client:1.1.0 -o workbuddy-client-1.1.0-amd64.tar
+#
+# 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
+#   TARGETARCH / TARGETPLATFORM  由 buildx/Compose 自动提供（amd64/arm64）
+#   KASM_VERSION=1.5.2  KASM_URL=""      KasmVNC 官方包版本；KASM_URL 可覆盖为镜像/本地地址
+#   UPDATE_API=https://copilot.tencent.com/v2/update
+#   DEB_PLATFORM=""  空/auto=按 TARGETARCH；可显式 x64|arm64
+#   DEB_URL="" / DEB_SHA256=""  成对填写=钉死客户端版本（跳过更新接口）
+#   WB_CACHE_BUST=""  任意新值让「取最新客户端」这一层缓存失效（升级时传时间戳）
+#   DEB_ALLOWED_HOSTS="download.codebuddy.cn,www.workbuddy.cn,download.workbuddy.cn,copilot.tencent.com"
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -10,72 +19,104 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RESOLUTION=1920x1080 \
     KASM_PORT=8444 \
     UPLOAD_PORT=6082 \
-    UPLOAD_PUBLIC_PORT=8091
+    UPLOAD_PUBLIC_PORT=23881 \
+    DESKTOP_PUBLIC_PORT=23880 \
+    BROWSER=/usr/local/bin/wb-chromium
 
-# ---- 1) 系统依赖（X11 / VNC / 浏览器 / 输入法 / 字体）----
+# ---- 1) 系统依赖（X11 / VNC / 浏览器 / 输入法 / 字体 / 门户）----
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils tzdata \
-      fluxbox feh xdotool x11-xserver-utils \
+      fluxbox xdotool x11-xserver-utils \
       chromium \
       libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 \
       libsecret-1-0 libgbm1 libasound2 libdrm2 libxkbcommon0 libuuid1 \
-      fonts-wqy-zenhei fonts-noto-cjk dbus-x11 nodejs \
-      fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
+      libxrandr2 libxcomposite1 libxdamage1 libxfixes3 libxt6 libcups2 \
+      libcanberra-gtk3-module xdg-desktop-portal xdg-desktop-portal-gtk \
+      fonts-noto-cjk dbus-x11 nodejs \
+      fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-configtool \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- 2) KasmVNC（远程桌面）----
-# 官方同时提供 amd64 / arm64 包：按 buildx 的 TARGETARCH 选择，也可用 KASM_URL 覆盖
+# ---- 2) KasmVNC（远程桌面；按架构选官方包）----
 ARG TARGETARCH=amd64
 ARG KASM_VERSION=1.5.2
 ARG KASM_URL=""
 RUN set -e; \
-    case "${TARGETARCH}" in amd64) KASM_ARCH=amd64 ;; arm64) KASM_ARCH=arm64 ;; \
-      *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; esac; \
+    case "${TARGETARCH}" in amd64) KASM_ARCH=amd64 ;; arm64) KASM_ARCH=arm64 ;; *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; esac; \
     URL="${KASM_URL:-https://github.com/kasmtech/KasmVNC/releases/download/v${KASM_VERSION}/kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb}"; \
     echo "KasmVNC 包：$URL"; \
     apt-get update -qq \
-    && curl -fL --retry 3 --no-progress-meter -o /tmp/kasmvnc.deb "$URL" \
-    && (dpkg -i /tmp/kasmvnc.deb || apt-get -f install -y -qq) \
+    && curl -fL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --no-progress-meter -o /tmp/kasmvnc.deb "$URL" \
+    && (dpkg -i /tmp/kasmvnc.deb || DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq) \
     && rm -f /tmp/kasmvnc.deb \
     && rm -rf /var/lib/apt/lists/* \
     && command -v kasmvncserver
 
-# ---- 3) 官方 WorkBuddy 客户端（构建时自动取最新版 + 强制校验 sha256）----
-# 官方下载页只写“请到系统应用商店下载”，但更新接口会给出 url 与 sha256hash：
-#   https://copilot.tencent.com/v2/update?platform=workbuddy-linux-{x64,arm64}-deb
-# 因此这里不写死版本号；TARGETARCH 由 buildx 自动提供（docker build --platform 也会设置，上面已声明）。
-ARG DEB_PLATFORM=""          # 显式指定 x64|arm64；留空则按 TARGETARCH 推断
+# ---- 3) 官方 WorkBuddy 客户端（构建时自动取最新版 + 强制校验 + 记录实际版本/哈希）----
+# 官方下载页没有直链，但更新接口会给 url 与 sha256hash：
+#   ${UPDATE_API}?platform=workbuddy-linux-{x64,arm64}-deb
+# 注意：接口哈希曾与实包不符 / 同 URL 会重传新构建 —— 这里必须按「实际下载字节的 sha256」核对并记录；
+#      不匹配时默认失败，并给出用 DEB_URL + DEB_SHA256=<实际哈希> 钉死的提示。
+ARG UPDATE_API=https://copilot.tencent.com/v2/update
+ARG DEB_PLATFORM=""
 ARG DEB_URL=""
 ARG DEB_SHA256=""
+ARG DEB_ALLOWED_HOSTS="download.codebuddy.cn,www.workbuddy.cn,download.workbuddy.cn,copilot.tencent.com"
+ARG WB_CACHE_BUST=""
+COPY docker/parse-update.mjs /tmp/parse-update.mjs
+COPY docker/check-deps.mjs /tmp/check-deps.mjs
 RUN set -e; \
-    if { [ -n "$DEB_URL" ] && [ -z "$DEB_SHA256" ]; } || { [ -z "$DEB_URL" ] && [ -n "$DEB_SHA256" ]; }; then \
-      echo "DEB_URL 与 DEB_SHA256 必须同时提供（否则无法校验）"; exit 1; \
-    fi; \
-    if [ -n "$DEB_URL" ] && [ -n "$DEB_SHA256" ]; then \
-      URL="$DEB_URL"; SHA="$DEB_SHA256"; VER="自定义"; P="自定义"; \
+    echo "WB_CACHE_BUST=${WB_CACHE_BUST:-}"; \
+    case "${DEB_PLATFORM:-}" in \
+      ""|auto) case "${TARGETARCH}" in amd64) P=x64 ;; arm64) P=arm64 ;; *) echo "不支持的架构：${TARGETARCH}"; exit 1 ;; esac ;; \
+      x64|arm64) P="$DEB_PLATFORM" ;; \
+      *) echo "DEB_PLATFORM 只能是空 / auto / x64 / arm64（收到：${DEB_PLATFORM}）"; exit 1 ;; \
+    esac; \
+    if [ -n "$DEB_URL" ] || [ -n "$DEB_SHA256" ]; then \
+      [ -n "$DEB_URL" ] && [ -n "$DEB_SHA256" ] || { echo "DEB_URL 与 DEB_SHA256 必须成对提供"; exit 1; }; \
+      URL="$DEB_URL"; SHA="$DEB_SHA256"; VER="pinned"; SRC="pinned"; \
     else \
-      if [ -n "$DEB_PLATFORM" ]; then P="$DEB_PLATFORM"; \
-      else case "$TARGETARCH" in amd64) P=x64 ;; arm64) P=arm64 ;; *) echo "不支持的架构：$TARGETARCH"; exit 1 ;; esac; fi; \
-      URL=""; SHA=""; \
-      for host in "https://copilot.tencent.com/v2/update" "https://www.workbuddy.cn/v2/update"; do \
-        JSON="$(curl -fsS --max-time 20 "$host?platform=workbuddy-linux-$P-deb" || true)"; \
-        URL="$(printf '%s' "$JSON" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')"; \
-        SHA="$(printf '%s' "$JSON" | sed -n 's/.*"sha256hash":"\([^"]*\)".*/\1/p')"; \
-        VER="$(printf '%s' "$JSON" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"; \
-        if [ -n "$URL" ] && [ -n "$SHA" ]; then break; fi; \
+      JSON=""; \
+      for host in "$UPDATE_API" "https://www.workbuddy.cn/v2/update"; do \
+        JSON="$(curl -fsS --max-time 20 --connect-timeout 10 --retry 2 "$host?platform=workbuddy-linux-${P}-deb" 2>/dev/null)" && [ -n "$JSON" ] && break; \
+        JSON=""; \
       done; \
-      [ -n "$URL" ] && [ -n "$SHA" ] || { echo "拿不到官方下载地址（接口不可用）"; exit 1; }; \
+      [ -n "$JSON" ] || { echo "拿不到官方更新信息（$UPDATE_API）"; exit 1; }; \
+      URL="$(printf '%s' "$JSON" | node /tmp/parse-update.mjs url)" || { echo "更新接口缺 url"; exit 1; }; \
+      SHA="$(printf '%s' "$JSON" | node /tmp/parse-update.mjs sha256hash)" || { echo "更新接口缺 sha256hash"; exit 1; }; \
+      VER="$(printf '%s' "$JSON" | node /tmp/parse-update.mjs version 2>/dev/null || echo "")"; \
+      SRC="update-api"; \
+      case "$URL" in https://*) ;; *) echo "下载地址必须是 https：$URL"; exit 1 ;; esac; \
+      HOST="$(printf '%s' "$URL" | sed -n 's#^https://\([^/:]*\).*#\1#p')"; \
+      OK=0; IFS=','; for h in $DEB_ALLOWED_HOSTS; do [ "$HOST" = "$h" ] && OK=1; done; unset IFS; \
+      [ "$OK" = 1 ] || { echo "下载域名不在白名单：$HOST（DEB_ALLOWED_HOSTS 可加；或改用 DEB_URL+DEB_SHA256 钉死）"; exit 1; }; \
     fi; \
-    echo "官方版本：$VER 平台：$P"; \
-    mkdir -p /opt/wb/app; \
-    curl -fL --retry 3 --no-progress-meter -o /tmp/wb.deb "$URL"; \
-    echo "$SHA  /tmp/wb.deb" | sha256sum -c -; \
-    mkdir -p /tmp/wbx && dpkg-deb -x /tmp/wb.deb /tmp/wbx; \
-    cp -a /tmp/wbx/opt/WorkBuddy/. /opt/wb/app/; \
-    chmod +x /opt/wb/app/workbuddy; \
-    rm -rf /tmp/wb.deb /tmp/wbx
+    echo "WorkBuddy 来源=$SRC 版本=${VER:-未知} 平台=$P 地址=$URL"; \
+    curl -fL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --no-progress-meter -o /tmp/wb.deb "$URL"; \
+    ACTUAL="$(sha256sum /tmp/wb.deb | awk '{print $1}')"; \
+    echo "接口/指定哈希=$SHA"; echo "实际文件哈希=$ACTUAL"; \
+    if [ "$ACTUAL" != "$SHA" ]; then \
+      echo "错误：sha256 不匹配（接口=$SHA，实际=$ACTUAL）。若确认该文件可信，可用 --build-arg DEB_URL=$URL --build-arg DEB_SHA256=$ACTUAL 钉死后重建。"; \
+      exit 1; \
+    fi; \
+    DEPS="$(dpkg-deb -f /tmp/wb.deb Depends 2>/dev/null || true)"; \
+    if [ -n "$DEPS" ]; then \
+      MISSING="$(DEPS="$DEPS" node /tmp/check-deps.mjs)"; \
+      if [ -n "$MISSING" ]; then \
+        echo "官方 deb 声明的依赖未安装：$MISSING，尝试安装"; \
+        apt-get update -qq && apt-get install -y --no-install-recommends $MISSING || true; \
+        rm -rf /var/lib/apt/lists/*; \
+        MISSING2="$(DEPS="$DEPS" node /tmp/check-deps.mjs)"; \
+        [ -n "$MISSING2" ] && echo "警告：仍缺少依赖（请补 Dockerfile 第 1 步包清单）：$MISSING2"; \
+      fi; \
+    fi; \
+    mkdir -p /opt/wb/app /opt/wb/meta; \
+    dpkg-deb -x /tmp/wb.deb /tmp/wbx; cp -a /tmp/wbx/opt/WorkBuddy/. /opt/wb/app/; chmod +x /opt/wb/app/workbuddy; \
+    printf 'CLIENT_VERSION=%s\nCLIENT_SHA256=%s\nCLIENT_PLATFORM=%s\nCLIENT_SOURCE=%s\nCLIENT_URL=%s\nBUILT_AT=%s\n' \
+      "$VER" "$ACTUAL" "$P" "$SRC" "$URL" "$(date -u +%FT%TZ)" > /opt/wb/meta/client.env; \
+    cat /opt/wb/meta/client.env; \
+    rm -rf /tmp/wb.deb /tmp/wbx /tmp/parse-update.mjs /tmp/check-deps.mjs
 
-# ---- 4) 启动脚本与配置 ----
+# ---- 4) 启动脚本与配置（构建期固化，运行时不再写 /usr）----
 COPY docker/entrypoint.sh      /opt/wb/bootstrap/entrypoint.sh
 COPY docker/kasmvnc.yaml       /opt/wb/bootstrap/kasmvnc.yaml
 COPY docker/xstartup-kasm.sh   /opt/wb/bootstrap/xstartup-kasm.sh
@@ -83,17 +124,25 @@ COPY docker/upload-server.mjs  /opt/wb/bootstrap/upload-server.mjs
 COPY docker/healthcheck.sh     /opt/wb/bootstrap/healthcheck.sh
 COPY docker/fcitx5-profile     /opt/wb/bootstrap/fcitx5-profile
 COPY docker/longscroll/         /opt/wb/bootstrap/longscroll/
+COPY docker/wb-chromium        /usr/local/bin/wb-chromium
+COPY docker/workbuddy.desktop  /usr/share/applications/workbuddy.desktop
 
-# 标记：依赖已就绪（卷里没有 state 时也不重装，entrypoint 会按“能力探测”判断）
 RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh \
       /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs \
-    && mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace \
-    && printf 'baked\n' > /opt/wb/state/apt.done
+      /opt/wb/bootstrap/longscroll/scripts/longscroll-mcp.mjs \
+      /usr/local/bin/wb-chromium \
+    && ln -sfn /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs /usr/local/bin/longscroll \
+    && for p in /usr/bin/chromium /usr/bin/chromium-browser; do \
+         [ -e "$p" ] && [ ! -e "$p.orig" ] && mv "$p" "$p.orig" && ln -sf /usr/local/bin/wb-chromium "$p"; \
+       done; \
+    mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace
+
+LABEL org.opencontainers.image.title="workbuddy-client" \
+      org.opencontainers.image.version="1.1.0" \
+      org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]
 EXPOSE 8444 6082
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD bash /opt/wb/bootstrap/healthcheck.sh
-
+# 健康检查定义只在 compose 里（这里不再重复定义，避免两处参数打架）
 CMD ["bash", "/opt/wb/bootstrap/entrypoint.sh"]

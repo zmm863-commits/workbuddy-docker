@@ -5,14 +5,18 @@ logging:
   level: 30
 
 network:
-  protocol: http          # 纯 HTTP + Basic 认证；需要 HTTPS 时在前面加反代
+  protocol: http          # 纯 HTTP + Basic 认证；需要 HTTPS 时在前面加反代（不要开 KasmVNC 自带 TLS）
   interface: 0.0.0.0
   websocket_port: 8444
   ssl:
-    require_ssl: false
+    require_ssl: false    # TLS 在反代层终止；1.5.2 自带 TLS 有已报的内存泄漏（纯 HTTP 后端不触发）
+
+runtime_configuration:
+  # 不允许网页客户端修改服务端编码参数（否则浏览器里的画质/帧率设置可把 CPU 顶满、在慢链路放大内存占用）
+  allow_client_to_override_kasm_server_settings: false
 
 desktop:
-  # 初始分辨率；allow_resize 打开后客户端可以按浏览器窗口调整（自适应）
+  # 初始分辨率；实际由命令行 -geometry 决定。allow_resize 打开后客户端可以按浏览器窗口调整（自适应）
   resolution:
     width: 1920
     height: 1080
@@ -21,24 +25,25 @@ desktop:
 
 security:
   brute_force_protection:
-    blacklist_threshold: 5
-    blacklist_timeout: 10
+    blacklist_threshold: 3
+    blacklist_timeout: 30
 
 encoding:
-  max_frame_rate: 24        # 24fps 对桌面操作足够，编码量比 30fps 少 20%
+  max_frame_rate: 20        # 20fps 对桌面操作足够；帧率越高编码/带宽越贵（慢链路大屏动画易把内存打高）
   # 画质策略：恒定 9 会让每一帧都走接近无损编码，NAS 的 CPU 扛不住 -> 卡顿
-  # 改成动态区间：带宽/CPU 宽松时自动升到 8，紧张时降到 4
+  # 改成动态区间：带宽/CPU 宽松时自动升到 8，紧张时降到 3
   rect_encoding_mode:
-    min_quality: 4
+    min_quality: 3
     max_quality: 8
-    consider_lossless_quality: 9    # 9 = 永不触发全量无损（无损是最大瓶颈）
-    rectangle_compress_threads: auto
+    consider_lossless_quality: 10    # 10 = 关闭周期性无损帧（9 = 达到该质量即按无损周期发帧，成本高）
+    rectangle_compress_threads: 2    # 显式限制编码线程；auto 会按 CPU 核数开满、与 Electron 抢核
   video_encoding_mode:
-    jpeg_quality: 7          # 视频/动态区域用 7，明显更省 CPU
-    webp_quality: 7
+    jpeg_quality: 6          # 视频/动态区域用 6，明显更省 CPU
+    webp_quality: 6
+    webp_encoding_time: 15   # WebP 编码时间预算（占每帧百分比，默认 30）；省 CPU 换一点带宽
     max_resolution:
-      width: 1920
-      height: 1080
+      width: 1280
+      height: 720
     # 缩小时用双线性插值，比最近邻平滑，不会出现台阶
     scaling_algorithm: bilinear
   compare_framebuffer: auto
@@ -47,10 +52,10 @@ data_loss_prevention:
   clipboard:
     server_to_client:
       enabled: true
-      size: unlimited
+      size: 10485760        # 单次剪贴板上限 10MB（防止异常大内容拖垮浏览器/服务端；文本/图片够用）
     client_to_server:
       enabled: true
-      size: unlimited
+      size: 10485760
 
 server:
   advanced:

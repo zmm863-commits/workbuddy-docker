@@ -40,7 +40,7 @@ function parse(argv) {
   const out = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--text' || a === '--from' || a === '--limit' || a === '--window' || a === '--grep') {
+    if (a === '--text' || a === '--from' || a === '--limit' || a === '--window' || a === '--grep' || a === '--dir') {
       out.flags[a.slice(2)] = argv[++i] ?? ''; continue;
     }
     if (a === '--errors' || a === '--stdin') { out.flags[a.slice(2)] = true; continue; }
@@ -62,6 +62,16 @@ function currentNumber(prefix) {
 
 function listFiles(dir) {
   return fs.readdirSync(dir).filter((f) => /\d{4}\.md$/.test(f)).sort();
+}
+function walkJSONL(dir, out = []) {
+  let ents = [];
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkJSONL(p, out);
+    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p);
+  }
+  return out;
 }
 
 /* ---------- BM25（零依赖）---------- */
@@ -161,6 +171,38 @@ function cmdRules(p) {
 
 function cmdWindow(p) {
   const sub = p._[0] || 'list';
+  if (sub === 'import') {
+    // 只读导入 WorkBuddy 本地会话原文（~/.workbuddy/projects/**/*.jsonl）：复制 + 强制脱敏，不改原文件
+    const baseDir = p.flags.dir || process.env.LONGSCROLL_PROJECTS_DIR || path.join(process.env.HOME || '', '.workbuddy', 'projects');
+    if (!fs.existsSync(baseDir)) { console.log(`（未找到会话目录：${baseDir}\n  可先聊一次再导入，或用 --dir 指定；HOME 需指向 WorkBuddy 配置所在家目录）`); return; }
+    const limit = Math.max(1, Number(p.flags.limit || 20));
+    const st = readJSON(STATE, { window: 0, handoff: 0, imported: {} });
+    if (!st.imported || typeof st.imported !== 'object') st.imported = {};
+    const files = walkJSONL(baseDir).map((f) => ({ f, st: fs.statSync(f) })).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
+    const todo = files.filter(({ f, st: s }) => st.imported[f] !== Math.round(s.mtimeMs));
+    if (!todo.length) { console.log(`（没有新的会话文件；此前已导入 ${Object.keys(st.imported).length} 个）`); return; }
+    const MAX = 8 * 1024 * 1024;
+    let n = 0;
+    for (const { f, st: s } of todo.slice(-limit)) {
+      let t;
+      try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      let note = '';
+      if (t.length > MAX) { t = t.slice(-MAX); note = '（文件过大，只保留末尾 8MB）'; }
+      st.window = (st.window || 0) + 1;
+      const num = String(st.window).padStart(4, '0');
+      const rel = path.relative(baseDir, f);
+      const out = path.join(DIRS.windows, `${num}.md`);
+      const head = `<!-- window ${num} imported ${new Date().toISOString()} raw-session -->\n` +
+        `# 原始会话归档（只读导入并脱敏）\n` +
+        `session: ${rel}\nmtime: ${s.mtime.toISOString()}${note ? '\nnote: ' + note : ''}\n\n`;
+      fs.writeFileSync(out, head + redact(t) + '\n');
+      st.imported[f] = Math.round(s.mtimeMs);
+      writeJSON(STATE, st);
+      n++;
+    }
+    console.log(`已导入 ${n} 个会话原文 → ${DIRS.windows}/<编号>.md（只读扫描；已强制脱敏；已导入记录写入 state.json）`);
+    return;
+  }
   if (sub === 'save') {
     let text = p.flags.text != null ? unesc(p.flags.text) : p._.slice(1).join(' ');
     if (p.flags.from) text = readText(p.flags.from);
@@ -281,6 +323,8 @@ function cmdStatus() {
   console.log(`交接锚点：${listFiles(DIRS.handoffs).length} 个（最新 #${currentNumber('handoff')}）`);
   console.log(`工作笔记：${notes.trim() ? `${notes.trim().length} 字符` : '无'}`);
   console.log(`固定规则：${rules.length} 条`);
+  const imported = readJSON(STATE, { imported: {} }).imported || {};
+  console.log(`已导入原始会话：${Object.keys(imported).length} 个`);
 }
 
 const HELP = `长卷 LongScroll · WorkBuddy 轻量版
@@ -289,10 +333,11 @@ const HELP = `长卷 LongScroll · WorkBuddy 轻量版
 
   notes read|write|append|search          工作笔记（默认 notes.md）
   rules add|list|remove                   固定规则（最多 8 条，每条 ≤240 字）
-  window save|list|read|search            窗口归档与 BM25 回查
+  window save|list|read|search|import      窗口归档与 BM25 回查
     window save --from <文件> | --text "..."
     window search <关键词...> [--limit 5] [--window N] [--errors]
     window read N [--grep 关键词]
+    window import [--dir 会话目录] [--limit 20]  只读导入 ~/.workbuddy/projects/**/*.jsonl（脱敏）
   handoff write|list|read                 生成/查看四段式交接锚点
     handoff write --from <文件> | --text "..."
   status                                  数据目录与计数

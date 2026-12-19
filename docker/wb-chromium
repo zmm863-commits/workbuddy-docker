@@ -1,0 +1,4 @@
+#!/bin/sh
+# 供 WorkBuddy 打开登录/回调/外链的 Chromium 包装（容器内无 keyring/GPU；--no-sandbox 因容器内以 root 运行）
+exec /usr/lib/chromium/chromium --no-sandbox --no-first-run --no-default-browser-check \
+  --disable-dev-shm-usage --disable-gpu --password-store=basic "$@"

@@ -6,10 +6,13 @@
  * 从宿主机把文件“拖进远程桌面窗口”在协议层就不存在。所以给一个网页：
  * 把文件拖到这个网页 → 落到容器内 /opt/wb/inbox → 在 WorkBuddy 的文件选择器里选它。
  *
- * 用法：INBOX=/opt/wb/inbox PORT=6082 DESKTOP_PUBLIC_PORT=23880 node upload-server.mjs
+ * 用法：INBOX=/opt/wb/inbox UPLOAD_PORT=6082 UPLOAD_TOKEN=... DESKTOP_PUBLIC_PORT=23880 node upload-server.mjs
  *
  * 上传采用「流式落盘」：不把整个请求缓存进内存，大文件（视频等）直接写入
  * INBOX/.upload-*.part，完成后原子改名；失败/超限自动清理临时文件。
+ *
+ * 访问控制：/upload 与 /files 必须带 token（查询参数 ?token= 或请求头 X-WB-Token）；
+ * 上传还必须带 X-WB-Upload: 1、同源 Origin/Sec-Fetch-Site，且并发受限。桌面按钮会自动带 token。
  */
 
 import http from 'node:http';
@@ -23,7 +26,12 @@ const HOST = process.env.UPLOAD_HOST || '0.0.0.0';
 const INBOX = process.env.INBOX || '/opt/wb/inbox';
 const MAX_BYTES = Number(process.env.MAX_UPLOAD_MB || 512) * 1024 * 1024;
 const DESKTOP_PUBLIC_PORT = String(process.env.DESKTOP_PUBLIC_PORT || '23880');
+const DESKTOP_PUBLIC_URL = process.env.DESKTOP_PUBLIC_URL || '';
+const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN || '';
+const UPLOAD_TIMEOUT_MS = Number(process.env.UPLOAD_TIMEOUT_MS || 30 * 60 * 1000);
+const UPLOAD_MAX_CONCURRENT = Math.max(1, Number(process.env.UPLOAD_MAX_CONCURRENT || 3));
 const FIELD_MAX = 64 * 1024;
+if (!UPLOAD_TOKEN) { console.error('缺少 UPLOAD_TOKEN 环境变量（entrypoint 会自动传入）；拒绝启动'); process.exit(1); }
 
 fs.mkdirSync(INBOX, { recursive: true });
 // 清理上次异常退出遗留的半成品临时文件（>1 天）
@@ -49,8 +57,8 @@ const json = (res, status, obj) => {
 
 function sanitizeName(filename) {
   const base = path.basename(String(filename || 'file').replace(/\\/g, '/'));
-  const cleaned = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 120);
-  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'file';
+  const cleaned = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().replace(/^\.+/, '').slice(0, 120);
+  return cleaned || 'file';
 }
 
 /**
@@ -225,7 +233,8 @@ const PAGE = `<!doctype html>
 <header>
   <h1>WorkBuddy 收件箱</h1>
   <p class="sub">把文件拖进下面的框，或点击选择。文件会出现在容器内的
-     <code>${INBOX}</code>，然后在 WorkBuddy 的文件选择器里选它（家目录里有 <code>收件箱</code> 快捷方式）。</p>
+     <code>${INBOX}</code>，然后在 WorkBuddy 的文件选择器里选它（家目录里有 <code>收件箱</code> 快捷方式）。
+     访问链接需带 token；从桌面右下角「📎 传文件」按钮进入会自动带上。</p>
 </header>
 <main>
   <div id="drop">
@@ -235,7 +244,7 @@ const PAGE = `<!doctype html>
   </div>
   <div id="msg"></div>
   <div class="bar"><strong style="font-size:13px">已收到的文件</strong>
-    <a href="/" onclick="load()">刷新</a>
+    <a href="#" onclick="load();return false">刷新</a>
     <a href="#" id="toDesktop">去 WorkBuddy 桌面</a>
   </div>
   <ul id="list"></ul>
@@ -243,7 +252,9 @@ const PAGE = `<!doctype html>
 <script>
 const drop=document.getElementById('drop'), input=document.getElementById('file'), list=document.getElementById('list'), msg=document.getElementById('msg');
 const DESKTOP_PORT='${DESKTOP_PUBLIC_PORT}';
-document.getElementById('toDesktop').onclick=(e)=>{e.preventDefault();window.open('http://'+location.hostname+':'+DESKTOP_PORT+'/','_blank')};
+const TOKEN=new URLSearchParams(location.search).get('token')||'';
+const DESKTOP_URL='${DESKTOP_PUBLIC_URL}'.replace(/\/+$/,'')||((location.protocol==='https:'?'https:':'http:')+'//'+location.hostname+':'+DESKTOP_PORT+'/');
+document.getElementById('toDesktop').onclick=(e)=>{e.preventDefault();window.open(DESKTOP_URL,'_blank')};
 drop.onclick=()=>input.click();
 input.onchange=()=>send([...input.files]);
 ['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('hot')}));
@@ -255,7 +266,7 @@ async function send(files){
   files.forEach(f=>fd.append('files',f,f.name));
   msg.textContent='正在上传 '+files.length+' 个文件…';
   try{
-    const r=await fetch('/upload',{method:'POST',body:fd});
+    const r=await fetch('upload?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'X-WB-Token':TOKEN,'X-WB-Upload':'1'},body:fd});
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
     msg.textContent='已收到 '+j.files.map(f=>f.name).join('、')+'，去 WorkBuddy 里选文件吧';
@@ -264,8 +275,11 @@ async function send(files){
   input.value='';
 }
 async function load(){
+  if(!TOKEN){ list.innerHTML='<li><span>缺少 token：请从桌面右下角「📎 传文件」按钮进入（token 在容器 state/upload-token.txt）</span><small></small></li>'; return; }
   try{
-    const j=await (await fetch('/files')).json();
+    const r=await fetch('files?token='+encodeURIComponent(TOKEN),{headers:{'X-WB-Token':TOKEN}});
+    if(!r.ok){ list.innerHTML='<li><span>未授权或读取失败（HTTP '+r.status+'）：请带正确 token 重新打开本页</span><small></small></li>'; return; }
+    const j=await r.json();
     list.innerHTML=(j.files||[]).map(f=>'<li><span>'+f.name.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))+
       '</span><small>'+f.size_h+' · '+f.mtime+'</small></li>').join('')||'<li><span>还没有文件</span><small></small></li>';
   }catch{}
@@ -281,6 +295,25 @@ function humanSize(n) {
   return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)}${u[i]}`;
 }
 
+function tokenOk(v) {
+  if (!v) return false;
+  const a = Buffer.from(String(v)), b = Buffer.from(UPLOAD_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function authed(req, url) {
+  return tokenOk(req.headers['x-wb-token']) || tokenOk(url.searchParams.get('token'));
+}
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin) {
+    try { if (new URL(origin).host !== (req.headers.host || '')) return false; } catch { return false; }
+  }
+  const sfs = req.headers['sec-fetch-site'];
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
+  return true;
+}
+let activeUploads = 0;
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
@@ -290,9 +323,10 @@ const server = http.createServer(async (req, res) => {
       return res.end(b);
     }
 
-    if (url.pathname === '/healthz') return json(res, 200, { ok: true, inbox: INBOX });
+    if (url.pathname === '/healthz') return json(res, 200, { ok: true });
 
     if (url.pathname === '/files' && req.method === 'GET') {
+      if (!authed(req, url)) return json(res, 401, { ok: false, error: '未授权：需要带 token（见容器 state/upload-token.txt 或桌面「📎 传文件」按钮）' });
       const names = await fsp.readdir(INBOX).catch(() => []);
       const out = [];
       for (const n of names) {
@@ -306,9 +340,16 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/upload' && req.method === 'POST') {
+      if (!authed(req, url)) return json(res, 401, { ok: false, error: '未授权：需要带 token（见容器 state/upload-token.txt 或桌面「📎 传文件」按钮）' });
+      if (req.headers['x-wb-upload'] !== '1') return json(res, 403, { ok: false, error: '缺少 X-WB-Upload 请求头（请从桌面「📎 传文件」按钮打开本页上传）' });
+      if (!sameOrigin(req)) return json(res, 403, { ok: false, error: '跨站请求被拒绝（Origin/Sec-Fetch-Site 不同源）' });
+      const cl = Number(req.headers['content-length'] || 0);
+      if (cl > MAX_BYTES) { req.resume(); return json(res, 413, { ok: false, error: `文件过大（上限 ${Math.round(MAX_BYTES / 1024 / 1024)}MB，可用 MAX_UPLOAD_MB 调整）` }); }
+      if (activeUploads >= UPLOAD_MAX_CONCURRENT) { req.resume(); return json(res, 429, { ok: false, error: '同时上传的任务过多，请稍后再试' }); }
       const ct = req.headers['content-type'] || '';
-      if (!ct.startsWith('multipart/form-data')) return json(res, 400, { ok: false, error: '需要 multipart/form-data' });
-      return await receiveUpload(req, res, ct);
+      if (!ct.startsWith('multipart/form-data')) { req.resume(); return json(res, 400, { ok: false, error: '需要 multipart/form-data' }); }
+      activeUploads++;
+      try { return await receiveUpload(req, res, ct); } finally { activeUploads--; }
     }
 
     return json(res, 404, { ok: false, error: 'not_found' });
@@ -318,6 +359,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.requestTimeout = UPLOAD_TIMEOUT_MS;
+server.headersTimeout = Math.min(60_000, UPLOAD_TIMEOUT_MS);
+
 server.listen(PORT, HOST, () => {
-  log(`收件箱服务已启动：http://${HOST}:${PORT}/  →  ${INBOX}`);
+  log(`收件箱服务已启动：http://${HOST}:${PORT}/  →  ${INBOX}（需 token；并发上限 ${UPLOAD_MAX_CONCURRENT}）`);
 });

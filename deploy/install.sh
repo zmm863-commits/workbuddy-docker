@@ -4,17 +4,19 @@
 #
 #   bash install.sh                       就地安装到当前（或部署包）目录
 #   bash install.sh /任意/目录            安装到指定目录
-#   bash install.sh --password 'MyPass'   指定访问密码（省略则随机生成）
+#   bash install.sh --password 'MyPass'   指定访问密码（省略则自动随机生成）
 #   bash install.sh --start               装完直接 docker compose up -d
 #
 # 设计：不猜平台路径。只认「参数给的目标目录」或「脚本所在/当前目录」；
 # compose 用相对路径（./home、./inbox 等），所以换谁、放哪都不用改文件。
+# 密码写入 ./state/vnc-password.txt（600），不写进 docker-compose.yml；
+# 省略 --password 时随机生成（24 位十六进制），之后重启/重建沿用该文件。
 # ------------------------------------------------------------
 set -Eeuo pipefail
 
 TARGET=""
 START=0
-PASSWORD=""              # 未指定则随机生成
+PASSWORD=""
 PASSWORD_EXPLICIT=0
 
 while [ $# -gt 0 ]; do
@@ -33,9 +35,9 @@ die() { echo "[install] 错误：$*" >&2; exit 1; }
 
 gen_pass() {
   if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex 6
+    openssl rand -hex 12
   else
-    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-12
+    head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24
   fi
 }
 
@@ -70,27 +72,32 @@ fi
 
 cd "$TARGET"
 [ -f docker-compose.yml ] || die "缺少 docker-compose.yml"
-mkdir -p inbox workspace
+mkdir -p inbox workspace state
+chmod 700 state 2>/dev/null || true
 
-# ---------- 2) 密码 ----------
-PASS_FILE="$TARGET/vnc-password.txt"
+# ---------- 2) 密码（写 state/vnc-password.txt，不写进 compose） ----------
+PASS_FILE="$TARGET/state/vnc-password.txt"
 if [ -n "${WB_PASSWORD:-}" ]; then
   PASSWORD="$WB_PASSWORD"; PASSWORD_EXPLICIT=1
 fi
 if [ "$PASSWORD_EXPLICIT" = "1" ]; then
   PASS="$PASSWORD"
   [ -n "$PASS" ] || PASS="$(gen_pass)"
-  printf '%s\n' "$PASS" > "$PASS_FILE"; chmod 600 "$PASS_FILE"
-  log "使用指定密码：$PASS（已写入 vnc-password.txt）"
-elif [ -f "$PASS_FILE" ]; then
+  printf '%s\n' "$PASS" > "$PASS_FILE"
+  log "已写入访问密码到 state/vnc-password.txt"
+elif [ -s "$PASS_FILE" ]; then
   PASS="$(cat "$PASS_FILE")"
-  log "沿用已有密码（vnc-password.txt）"
+  log "沿用已有密码（state/vnc-password.txt）"
 else
-  PASS="$PASSWORD"; [ -n "$PASS" ] || PASS="$(gen_pass)"
-  printf '%s\n' "$PASS" > "$PASS_FILE"; chmod 600 "$PASS_FILE"
-  log "访问密码：$PASS（随机生成，已写入 vnc-password.txt）"
+  PASS="$(gen_pass)"
+  printf '%s\n' "$PASS" > "$PASS_FILE"
+  log "已生成随机访问密码，写入 state/vnc-password.txt"
 fi
-sed -i "s#VNC_PASSWORD: \"[^\"]*\"#VNC_PASSWORD: \"$PASS\"#" docker-compose.yml
+chmod 600 "$PASS_FILE" 2>/dev/null || true
+case "$PASS" in
+  *:*|*$'\n'*) die "密码不能包含冒号或换行（Basic 认证语法）" ;;
+esac
+[ -n "$PASS" ] || die "密码为空：请重新运行并传 --password"
 
 # ---------- 3) 提示 ----------
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -101,8 +108,12 @@ cat <<EOF
 安装完成：$TARGET
 
   桌面    http://$IP:23880/    用户 root，密码 $PASS
-  传文件  http://$IP:23881/    或桌面右下角「📎 传文件」
+  传文件  http://$IP:23881/?token=<state/upload-token.txt>
+          或桌面右下角「📎 传文件」按钮（首次启动会生成 token）
+  密码文件 state/vnc-password.txt（600）；上传 token 在 state/upload-token.txt
+  （也可以不改文件，改 docker-compose.yml 的 VNC_PASSWORD）
 
+安全提醒：23880/23881 只适合可信局域网；外网请走 VPN 或 HTTPS 反代。
 体积参考：构建时装依赖约 600MB + 官方客户端 400~430MB，10~15 分钟
 ============================================================
 EOF

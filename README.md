@@ -10,19 +10,21 @@
 
 | | |
 |---|---|
-| 官方客户端 | 构建时从腾讯更新接口取最新 Linux 包，**强制 sha256 校验**，不硬编码版本 |
-| 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，支持分辨率自适应 |
-| 中文输入 | 内置 fcitx5 拼音，`Ctrl+Space` 切换；双向复制粘贴 |
-| 传文件 | 桌面右下角「📎 传文件」上传页，文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
-| 大容量目录 | `./workspace` 挂到 `/opt/wb/workspace`，客户端「选择工作空间」可选它 |
-| 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查；关掉浏览器不影响它 |
-| 性能可调 | `lite` / `balanced` / `quality` 三档，按 NAS 的 CPU 在流畅度与清晰度之间取舍 |
+| 官方客户端 | 构建时从腾讯更新接口取最新 Linux 包，**强制 sha256 校验**并记录来源/版本/实际哈希；可用 build args 钉死版本 |
+| 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，分辨率自适应；编码默认按 20fps / 2 线程 / 关无损帧调过 |
+| 中文输入 | 内置 fcitx5 拼音（含配置工具），`Ctrl+Space` 切换；双向复制粘贴 |
+| 传文件 | 桌面右下角「📎 传文件」上传页：流式落盘、token 鉴权、同源/CSRF 校验、并发与大小上限；文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
+| 大容量目录 | `./workspace` 挂到 `/opt/wb/workspace`，并预置为默认工作空间；`./workspace/长卷` 指向长卷数据 |
+| 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查（Xvnc / workbuddy 进程 / Web / 上传服务） |
+| 性能可调 | `lite` / `balanced` / `quality` 三档（15 / 20 / 24fps + 编码线程 + 画质），按 NAS 的 CPU 取舍 |
 | 多架构 | x86_64 与 ARM64 都支持（官方客户端与 KasmVNC 都按架构取包） |
-| 长卷 LongScroll | 自带 WorkBuddy Skill：四段式工作笔记、交接锚点、窗口 BM25 回查、固定规则与脱敏（[复刻说明](docs/长卷复刻说明.md)） |
+| 密码与 token | 首次启动随机生成并写入 `state/`（600），**不打印到日志**；重启复用，不再每次重启换密码 |
+| 长卷 LongScroll | 自带 WorkBuddy Skill + MCP 连接器：四段式工作笔记、交接锚点、窗口 BM25 回查、原始会话导入、固定规则与脱敏（[复刻说明](docs/长卷复刻说明.md)） |
+| 安全默认 | 默认随机密码 + 上传 token；`no-new-privileges`、`cap_drop NET_RAW`；提供反代/VPN 文档 |
 
 ## 快速开始
 
-需要 Docker + Compose，能访问 Docker Hub 与 `download.codebuddy.cn`。
+需要 Docker + Compose，能访问 Docker Hub 与 `download.codebuddy.cn`（公司/内网环境可用 `DEB_URL` + `DEB_SHA256` 钉版本，或给构建机配代理）。
 
 ```bash
 # 1. 解压到一个目录（tar.gz 或 zip 都行）
@@ -30,52 +32,81 @@ mkdir -p /你的/路径/workbuddy && cd /你的/路径/workbuddy
 tar -xzf workbuddy-client-deploy.tar.gz --strip-components=1
 # zip 用法：unzip workbuddy-client-deploy.zip && cp -a workbuddy-client-deploy/. . && rm -rf workbuddy-client-deploy
 
-# 2. 设访问密码并建目录（省略 --password 会自动随机生成，写进 vnc-password.txt）
+# 2. 设置访问密码（可跳过：首次启动会自动随机生成并写入 state/vnc-password.txt）
 bash install.sh --password '你的密码'
 
 # 3. 在 NAS 的「Docker → Compose → 新建项目」里：
 #    项目位置选这个目录 → 粘贴 docker-compose.yml → 确认构建上下文为 "." → 创建
 ```
 
-首次构建 10~15 分钟（装依赖约 600MB + 下载客户端约 430MB），构建完容器自动启动。
+首次构建 10~15 分钟（装依赖约 600MB + 下载客户端约 400~430MB），构建完容器自动启动。没有构建条件时也可在别的机器 `bash scripts/build-image.sh` 预构建后导入镜像 tar。
 
-打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码 = `VNC_PASSWORD`，桌面里点 **Sign In** 扫码登录。
+打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码见 **`state/vnc-password.txt`**（或 `install.sh`/compose 里设的值），桌面里点 **Sign In** 用手机扫码登录。传文件点桌面右下角「📎 传文件」（自动带 token；token 也可在 `state/upload-token.txt` 查）。
 
-完整步骤、配置项、排障见 **[部署说明](deploy/部署说明.md)**；想找现成 Skill、定时任务模板，或让 WorkBuddy 用上 NAS 大容量目录，见 **[生态与扩展](docs/生态与扩展.md)**。
+完整步骤、配置项、排障见 **[部署说明](deploy/部署说明.md)**；外网访问/反代/安全见 **[反向代理与安全](docs/反向代理与安全.md)**；想找现成 Skill、定时任务模板，见 **[生态与扩展](docs/生态与扩展.md)**。
 
-## 截图
+## 配置
 
-| 传文件按钮 | 中文输入 |
-|---|---|
-| ![上传按钮](docs/08-upload-button.png) | ![中文输入](docs/04-ime.png) |
+### 构建参数（compose 的 `build.args` 或 `docker compose build --build-arg`）
 
-| 分辨率自适应 | 收件箱上传页 |
-|---|---|
-| ![自适应](docs/09-adaptive.png) | ![上传页](docs/06-inbox-upload.png) |
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `DEB_PLATFORM` | 空（跟随架构） | 空/auto=按架构；可强制 `x64` / `arm64` |
+| `DEB_URL` + `DEB_SHA256` | 空 | 成对填写=钉死客户端版本；留空=按官方更新接口取最新（**必须成对**） |
+| `WB_CACHE_BUST` | 空 | 升级时改成任意新值（如日期时间），让「取最新客户端」那一层缓存失效 |
+| `UPDATE_API` | `https://copilot.tencent.com/v2/update` | 官方更新接口 |
+| `KASM_VERSION` / `KASM_URL` | `1.5.2` / 空 | KasmVNC 版本；`KASM_URL` 可覆盖为镜像/内网包地址 |
+| `DEB_ALLOWED_HOSTS` | 官方下载域名列表 | 更新接口返回下载地址的域名白名单 |
 
-## 配置（都在 compose 的 environment 里）
+### 运行环境变量（compose 的 `environment`）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `VNC_USER` / `VNC_PASSWORD` | `root` / 空（随机生成） | 访问账号；密码留空时首次启动随机生成（写 `state/vnc-password.txt` 并打印在日志） |
+| `VNC_USER` | `root` | 登录用户名，改后旧用户名立即失效 |
+| `VNC_PASSWORD` | 空 | 登录密码；留空=用 `state/vnc-password.txt`（文件不存在才首次随机生成，写 600，不打印日志）；填了=每次启动写回该文件 |
+| `VNC_PASSWORD_FILE` | 空 | 可选：从容器内文件读密码（compose secrets），优先于 `VNC_PASSWORD` |
+| `UPLOAD_TOKEN` | 空 | 上传页 token；留空=用/生成 `state/upload-token.txt` |
+| `UPLOAD_PUBLIC_PORT` | `23881` | 设 `none` = 不注入「传文件」按钮、不打提示（文件走 SMB 收件箱） |
+| `DESKTOP_PUBLIC_URL` / `UPLOAD_PUBLIC_URL` | 空 | 反代/HTTPS/路径前缀时填完整 URL（如 `https://nas.example.com/`、`https://nas.example.com/inbox`） |
 | `MAX_UPLOAD_MB` | `512` | 收件箱单次上传上限（MB）；流式落盘，不占内存 |
-| `PERF_PROFILE` | `balanced` | `lite`（2~6 画质/18fps）/ `balanced`（4~8/24fps）/ `quality`（6~9/30fps） |
+| `PERF_PROFILE` | `balanced` | `lite`（2~6 画质/15fps/线程1）/ `balanced`（3~8/20fps/线程2）/ `quality`（4~8/24fps/auto） |
 | `RESOLUTION` / `FIXED_RESOLUTION` | `1440x900` / 空 | 空则跟随浏览器窗口；填 `1280x800` 之类则固定 |
-| `DEB_PLATFORM` | `auto` | `auto` / `x64` / `arm64` |
-| `DEB_URL` + `DEB_SHA256` | 空 | 留空=取最新版；填了=钉死版本（必须成对） |
+| `NODE_OPTIONS` | `--max-old-space-size=1024` | Node 堆上限（与 3g 内存限额匹配；大工作区可调大） |
+| `LONGSCROLL_MCP` | `on` | 启动时把长卷 MCP 合并写入 `~/.workbuddy/mcp.json`；`off` 关闭 |
+| `CHECK_CLIENT_UPDATE` | `on` | 启动后台查官方新版，有新版本只在日志提示重建镜像 |
+| `APP_READONLY` | `off` | 仅做 chmod 提示；root 下不构成写入限制，升级请重建镜像 |
 
 端口：桌面 `23880`、上传页 `23881`（宿主侧可改，改完同步 `*_PUBLIC_PORT`）。
+
+## 升级客户端
+
+客户端不在运行时自动更新；**重建镜像 = 升级**（`DEB_URL/DEB_SHA256` 等是构建参数，放 `build.args`）：
+
+```bash
+# 跟随最新：改 build.args.WB_CACHE_BUST 为任意新值后重建
+docker compose build --build-arg WB_CACHE_BUST=$(date +%s)
+docker compose up -d
+# 或钉死某版本：给 DEB_URL + DEB_SHA256 后重建
+
+# 没有构建环境：在别的机器构建并导入镜像 tar
+bash scripts/build-image.sh
+```
+
+启动日志会打印镜像内客户端版本（`/opt/wb/meta/client.env` 记录版本、来源、实际 sha256）；若官方有新版本但未升级，日志会提示最新版本号。应用内点「更新」不会生效，请不要依赖。
 
 ## 目录
 
 ```
 Dockerfile              # 依赖 + KasmVNC + 官方客户端，全部在构建阶段装好
 docker-compose.yml      # 唯一入口：创建项目时构建
-docker/                 # 容器内脚本与配置（entrypoint / KasmVNC / 输入法 / 上传页）
+docker/                 # 容器内脚本与配置（entrypoint / KasmVNC / 输入法 / 上传页 / 长卷 Skill）
 deploy/部署说明.md       # 完整部署手册（架构、配置、调优、排障）
-deploy/install.sh       # 可选：生成密码、建 inbox
-docs/                   # 截图、工程说明、生态与扩展、长卷复刻说明
+deploy/install.sh       # 可选：写入密码到 state/、建目录
+docs/                   # 截图、工程说明、生态与扩展、长卷复刻说明、反向代理与安全
 scripts/pack.sh         # 打部署包
+scripts/build-image.sh  # 预构建镜像 tar（跨架构需 buildx）
+scripts/backup.sh       # 停容器 → 备份 home/state/workspace/inbox → 拉起
+scripts/restart-daily.sh# 可选：每天重启（-t 30）
 ```
 
 ## 说明与边界
@@ -84,7 +115,8 @@ scripts/pack.sh         # 打部署包
 - 官方支持形态是 Windows/macOS 桌面端与手机端；容器的 Linux 客户端属于非常规用法。
 - 后端始终在腾讯云：断网、账号失效、腾讯改协议都会直接影响使用。
 - 没有 GPU，软件渲染，**流畅度不如本地客户端**；这是硬件天花板，不是配置没调好。
-- 不要把端口直接暴露公网；需要外网访问请在前面加 HTTPS 反代并换强密码。
+- **不要把 23880 / 23881 直接暴露公网**；外网请走 VPN 或 HTTPS 反代 + 额外认证，见 [反向代理与安全](docs/反向代理与安全.md)。
+- 容器内以 root 运行 Electron/Chromium（`--no-sandbox`），这是已知安全边界；不要把桌面端口暴露给不可信网络。
 
 ## License
 

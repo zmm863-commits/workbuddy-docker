@@ -1,0 +1,13 @@
+.git
+.gitignore
+.dockerignore
+docs
+deploy
+scripts
+README.md
+*.log
+home
+logs
+state
+inbox
+workspace
