@@ -1,18 +1,23 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.1.0 .
-# 导出：docker save workbuddy-client:1.1.0 -o workbuddy-client-1.1.0-amd64.tar
+# 构建：docker build -t workbuddy-client:1.1.1 .
+# 导出：docker save workbuddy-client:1.1.1 -o workbuddy-client-1.1.1-amd64.tar
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
+#   BASE_IMAGE=debian:bookworm-slim  基础镜像；Docker Hub 直连不通时改成镜像源（如 docker.1ms.run/library/debian:bookworm-slim）
+#   APT_MIRROR=""                    可选：Debian 源主机前缀（如 https://mirrors.aliyun.com）；留空用 deb.debian.org
 #   TARGETARCH / TARGETPLATFORM  由 buildx/Compose 自动提供（amd64/arm64）
 #   KASM_VERSION=1.5.2  KASM_URL=""      KasmVNC 官方包版本；KASM_URL 可覆盖为镜像/本地地址
+#   KASM_SHA256=""                    可选：覆盖内置的 KasmVNC 包 sha256 校验值
+#   KASM_GH_MIRRORS="…"               可选：GitHub 代理前缀列表（逗号分隔）；留空只直连官方
 #   UPDATE_API=https://copilot.tencent.com/v2/update
 #   DEB_PLATFORM=""  空/auto=按 TARGETARCH；可显式 x64|arm64
 #   DEB_URL="" / DEB_SHA256=""  成对填写=钉死客户端版本（跳过更新接口）
 #   WB_CACHE_BUST=""  任意新值让「取最新客户端」这一层缓存失效（升级时传时间戳）
 #   DEB_ALLOWED_HOSTS="download.codebuddy.cn,www.workbuddy.cn,download.workbuddy.cn,copilot.tencent.com"
-FROM debian:bookworm-slim
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     APP_HOME=/opt/wb \
@@ -23,8 +28,24 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DESKTOP_PUBLIC_PORT=23880 \
     BROWSER=/usr/local/bin/wb-chromium
 
+# 通用构建参数（compose build.args 传入；docker build 用 --build-arg）
+ARG TARGETARCH=amd64
+ARG APT_MIRROR=""
+ARG KASM_VERSION=1.5.2
+ARG KASM_URL=""
+ARG KASM_SHA256=""
+ARG KASM_GH_MIRRORS="https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/"
+
 # ---- 1) 系统依赖（X11 / VNC / 浏览器 / 输入法 / 字体 / 门户）----
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# APT_MIRROR 非空：把 debian.sources 里的 deb.debian.org 换成指定主机前缀（如 https://mirrors.aliyun.com）
+RUN set -e; \
+    if [ -n "$APT_MIRROR" ]; then \
+      for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
+        [ -f "$f" ] && sed -i -E "s#https?://(deb|security)\.debian\.org#${APT_MIRROR}#g" "$f" || true; \
+      done; \
+      echo "apt 源已切换到：$APT_MIRROR"; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils tzdata \
       fluxbox xdotool x11-xserver-utils \
       chromium \
@@ -36,16 +57,39 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-configtool \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- 2) KasmVNC（远程桌面；按架构选官方包）----
-ARG TARGETARCH=amd64
-ARG KASM_VERSION=1.5.2
-ARG KASM_URL=""
+# ---- 2) KasmVNC（远程桌面；按架构选包；本地缓存优先 + sha256 校验 + GitHub 代理回退）----
+COPY docker/kasmvnc-cache/ /tmp/kasmvnc-cache/
 RUN set -e; \
-    case "${TARGETARCH}" in amd64) KASM_ARCH=amd64 ;; arm64) KASM_ARCH=arm64 ;; *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; esac; \
-    URL="${KASM_URL:-https://github.com/kasmtech/KasmVNC/releases/download/v${KASM_VERSION}/kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb}"; \
-    echo "KasmVNC 包：$URL"; \
+    case "${TARGETARCH}" in \
+      amd64) KASM_ARCH=amd64; SHA_DEFAULT=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993 ;; \
+      arm64) KASM_ARCH=arm64; SHA_DEFAULT=b847429cbcf95736fdd5c3be682eea38cae4d689f012eec9c2d5f221b175d1c2 ;; \
+      *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; \
+    esac; \
+    EXPECT="${KASM_SHA256:-$SHA_DEFAULT}"; \
+    OFFICIAL="https://github.com/kasmtech/KasmVNC/releases/download/v${KASM_VERSION}/kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb"; \
+    OK=0; \
+    LOCAL=""; for f in /tmp/kasmvnc-cache/*.deb; do [ -f "$f" ] && LOCAL="$f" && break; done; \
+    if [ -n "$LOCAL" ]; then \
+      ACT="$(sha256sum "$LOCAL" | awk '{print $1}')"; \
+      if [ "$ACT" = "$EXPECT" ]; then echo "使用本地缓存：$LOCAL（sha256 OK）"; cp "$LOCAL" /tmp/kasmvnc.deb; OK=1; \
+      else echo "本地缓存 sha256 不符（$ACT），改走在线下载"; fi; \
+    fi; \
+    if [ "$OK" != 1 ]; then \
+      if [ -n "$KASM_URL" ]; then CANDIDATES="$KASM_URL"; else \
+        CANDIDATES="$OFFICIAL"; \
+        IFS=','; for m in $KASM_GH_MIRRORS; do [ -n "$m" ] && CANDIDATES="$CANDIDATES $m$OFFICIAL"; done; unset IFS; \
+      fi; \
+      for src in $CANDIDATES; do \
+        echo "下载 KasmVNC：$src"; \
+        if curl -fL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 --no-progress-meter -o /tmp/kasmvnc.deb "$src"; then \
+          ACT="$(sha256sum /tmp/kasmvnc.deb | awk '{print $1}')"; \
+          if [ "$ACT" = "$EXPECT" ]; then OK=1; break; fi; \
+          echo "sha256 不匹配（期望 $EXPECT，实际 $ACT），换下一个来源"; rm -f /tmp/kasmvnc.deb; \
+        fi; \
+      done; \
+    fi; \
+    [ "$OK" = 1 ] || { echo "错误：KasmVNC 下载失败。可把 kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb 放进 kasmvnc-cache/ 目录后重建，或在 build.args.KASM_URL 填可达地址。"; exit 1; }; \
     apt-get update -qq \
-    && curl -fL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --no-progress-meter -o /tmp/kasmvnc.deb "$URL" \
     && (dpkg -i /tmp/kasmvnc.deb || DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq) \
     && rm -f /tmp/kasmvnc.deb \
     && rm -rf /var/lib/apt/lists/* \
@@ -138,7 +182,7 @@ RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh 
     mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace
 
 LABEL org.opencontainers.image.title="workbuddy-client" \
-      org.opencontainers.image.version="1.1.0" \
+      org.opencontainers.image.version="1.1.1" \
       org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]

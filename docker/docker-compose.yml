@@ -46,13 +46,25 @@ services:
         DEB_SHA256: ""
         # 官方更新接口（取最新版本/哈希）；国内如不可用可换镜像接口
         UPDATE_API: "https://copilot.tencent.com/v2/update"
-        # KasmVNC 版本与包地址（默认按架构取 GitHub Release；可填镜像/内网地址）
+        # 基础镜像：Docker Hub 直连超时/被污染时改成镜像源或内网地址，如
+        #   docker.1ms.run/library/debian:bookworm-slim
+        #   docker.1panel.live/library/debian:bookworm-slim
+        # 也可以在他机 docker pull debian:bookworm-slim + docker save，到 NAS「镜像→导入」后再构建（保持本值不变）
+        BASE_IMAGE: "debian:bookworm-slim"
+        # Debian apt 源主机前缀（如 https://mirrors.aliyun.com）；留空 = 官方 deb.debian.org
+        APT_MIRROR: ""
+        # KasmVNC 版本与包地址（默认按架构取 GitHub Release；可填镜像/内网/代理地址）
         KASM_VERSION: "1.5.2"
         KASM_URL: ""
+        # KasmVNC 包 sha256（留空 = 内置 1.5.2 amd64/arm64 实际哈希；换版本/自备包时覆盖）
+        KASM_SHA256: ""
+        # GitHub 直连不通时依次尝试的代理前缀（逗号分隔，下载后仍强制校验 sha256）
+        # GitHub 直连可用时设成空字符串 ""
+        KASM_GH_MIRRORS: "https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/"
         # 取「最新客户端」那一层的缓存破坏值：升级时改成任意新值（如日期时间）
         WB_CACHE_BUST: ""
     # 构建产物打这个 tag，重建/复用都认它
-    image: workbuddy-client:1.1.0
+    image: workbuddy-client:1.1.1
     # 固定容器名：日志、健康检查、脚本都按它写
     container_name: workbuddy-client
 

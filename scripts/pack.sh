@@ -12,6 +12,7 @@ mkdir -p "$D/bootstrap" "$D/docs" "$D/deploy" "$D/scripts"
 # 容器内脚本（Dockerfile 里对应 COPY docker/…，包内改 COPY bootstrap/…）
 cp "$ROOT"/docker/{entrypoint.sh,kasmvnc.yaml,xstartup-kasm.sh,upload-server.mjs,fcitx5-profile,healthcheck.sh,parse-update.mjs,check-deps.mjs,wb-chromium,workbuddy.desktop} "$D/bootstrap/"
 cp -r "$ROOT"/docker/longscroll "$D/bootstrap/longscroll"
+cp -r "$ROOT"/docker/kasmvnc-cache "$D/bootstrap/kasmvnc-cache"
 chmod +x "$D/bootstrap/wb-chromium"
 # compose 与安装/文档
 cp "$ROOT"/docker/docker-compose.yml "$D/"
@@ -48,6 +49,8 @@ pairs = [
     ('docker/check-deps.mjs',     'bootstrap/check-deps.mjs'),
     ('docker/wb-chromium',        'bootstrap/wb-chromium'),
     ('docker/workbuddy.desktop',  'bootstrap/workbuddy.desktop'),
+    ('docker/kasmvnc-cache/README.md', 'bootstrap/kasmvnc-cache/README.md'),
+    ('docker/kasmvnc-cache/.gitkeep',  'bootstrap/kasmvnc-cache/.gitkeep'),
     ('docker/docker-compose.yml', 'docker-compose.yml'),
     ('docker/docker-compose.autoheal.yml','docker-compose.autoheal.yml'),
     ('deploy/install.sh',         'install.sh'),
