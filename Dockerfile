@@ -6,11 +6,11 @@
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
 #   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
-#   APT_MIRROR=""                    可选：Debian 源主机前缀（如 https://mirrors.aliyun.com）；留空用 deb.debian.org
+#   APT_MIRROR="http://mirrors.aliyun.com"  默认国内 Debian 镜像（http，无需先有 ca-certificates）；设空=官方 deb.debian.org
 #   TARGETARCH / TARGETPLATFORM  由 buildx/Compose 自动提供（amd64/arm64）
 #   KASM_VERSION=1.5.2  KASM_URL=""      KasmVNC 官方包版本；KASM_URL 可覆盖为镜像/本地地址
 #   KASM_SHA256=""                    可选：覆盖内置的 KasmVNC 包 sha256 校验值
-#   KASM_GH_MIRRORS="…"               可选：GitHub 代理前缀列表（逗号分隔）；留空只直连官方
+#   KASM_GH_MIRRORS="…"               GitHub 代理前缀（逗号分隔；默认先代理、后直连官方）；留空只直连官方
 #   UPDATE_API=https://copilot.tencent.com/v2/update
 #   DEB_PLATFORM=""  空/auto=按 TARGETARCH；可显式 x64|arm64
 #   DEB_URL="" / DEB_SHA256=""  成对填写=钉死客户端版本（跳过更新接口）
@@ -30,14 +30,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # 通用构建参数（compose build.args 传入；docker build 用 --build-arg）
 ARG TARGETARCH=amd64
-ARG APT_MIRROR=""
+ARG APT_MIRROR="http://mirrors.aliyun.com"
 ARG KASM_VERSION=1.5.2
 ARG KASM_URL=""
 ARG KASM_SHA256=""
 ARG KASM_GH_MIRRORS="https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/"
 
 # ---- 1) 系统依赖（X11 / VNC / 浏览器 / 输入法 / 字体 / 门户）----
-# APT_MIRROR 非空：把 debian.sources 里的 deb.debian.org 换成指定主机前缀（如 https://mirrors.aliyun.com）
+# APT_MIRROR 非空：把 debian.sources 里的 deb.debian.org 换成指定主机前缀（默认 http://mirrors.aliyun.com；
+# 用 http 避免极简基础镜像尚未装 ca-certificates 时 https 源校验失败；留空 = 官方 deb.debian.org）
 RUN set -e; \
     if [ -n "$APT_MIRROR" ]; then \
       for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
@@ -76,8 +77,9 @@ RUN set -e; \
     fi; \
     if [ "$OK" != 1 ]; then \
       if [ -n "$KASM_URL" ]; then CANDIDATES="$KASM_URL"; else \
-        CANDIDATES="$OFFICIAL"; \
+        CANDIDATES=""; \
         IFS=','; for m in $KASM_GH_MIRRORS; do [ -n "$m" ] && CANDIDATES="$CANDIDATES $m$OFFICIAL"; done; unset IFS; \
+        CANDIDATES="$CANDIDATES $OFFICIAL"; \
       fi; \
       for src in $CANDIDATES; do \
         echo "下载 KasmVNC：$src"; \

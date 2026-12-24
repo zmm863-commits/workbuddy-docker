@@ -51,15 +51,16 @@ services:
         # 其他可选镜像源：docker.1ms.run/library/debian:bookworm-slim、dockerproxy.net/library/debian:bookworm-slim、hub.rat.dev/library/debian:bookworm-slim
         # 也可以他机 docker pull debian:bookworm-slim + docker save，到 NAS「镜像→导入」后把本值改回 debian:bookworm-slim
         BASE_IMAGE: "docker.m.daocloud.io/library/debian:bookworm-slim"
-        # Debian apt 源主机前缀（如 https://mirrors.aliyun.com）；留空 = 官方 deb.debian.org
-        APT_MIRROR: ""
+        # Debian apt 源主机前缀（默认国内阿里云；用 http 避免基础镜像尚无 ca-certificates 时 https 失败）；留空 = 官方 deb.debian.org
+        # 也可换 http://mirrors.tuna.tsinghua.edu.cn / http://mirrors.ustc.edu.cn / http://mirrors.cloud.tencent.com
+        APT_MIRROR: "http://mirrors.aliyun.com"
         # KasmVNC 版本与包地址（默认按架构取 GitHub Release；可填镜像/内网/代理地址）
         KASM_VERSION: "1.5.2"
         KASM_URL: ""
         # KasmVNC 包 sha256（留空 = 内置 1.5.2 amd64/arm64 实际哈希；换版本/自备包时覆盖）
         KASM_SHA256: ""
-        # GitHub 直连不通时依次尝试的代理前缀（逗号分隔，下载后仍强制校验 sha256）
-        # GitHub 直连可用时设成空字符串 ""
+        # GitHub 代理前缀（逗号分隔；默认先逐个尝试代理，再直连 GitHub 官方；每个来源都强制校验 sha256）
+        # 只想直连官方就设成空字符串 ""；全部失败还可把 .deb 放进 kasmvnc-cache/ 或设 KASM_URL
         KASM_GH_MIRRORS: "https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/"
         # 取「最新客户端」那一层的缓存破坏值：升级时改成任意新值（如日期时间）
         WB_CACHE_BUST: ""

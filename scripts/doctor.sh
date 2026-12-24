@@ -83,13 +83,20 @@ else
   fi
 fi
 # apt
-apt_target="${apt_mirror:-https://deb.debian.org}"
 if [ -n "$apt_mirror" ]; then
-  if [ "$(http_code "${apt_mirror%/}/debian/" 8)" = "200" ] || [ "$(http_code "${apt_mirror%/}/debian/dists/bookworm/Release" 8)" = "200" ]; then ok "APT_MIRROR 可达：${apt_mirror}"; else bad "APT_MIRROR 不可达：${apt_mirror}（删掉/换 https://mirrors.aliyun.com 或 https://mirrors.tuna.tsinghua.edu.cn）"; fi
+  if [ "$(http_code "${apt_mirror%/}/debian/dists/bookworm/Release" 8)" = "200" ]; then
+    ok "APT_MIRROR 可达：${apt_mirror}"
+  else
+    bad "APT_MIRROR 不可达：${apt_mirror}"
+    for m in "http://mirrors.aliyun.com" "http://mirrors.tuna.tsinghua.edu.cn" "http://mirrors.ustc.edu.cn" "http://mirrors.cloud.tencent.com"; do
+      if [ "$(http_code "${m}/debian/dists/bookworm/Release" 8)" = "200" ]; then echo "  → 修复：build.args 里设 APT_MIRROR: \"${m}\""; break; fi
+    done
+  fi
 else
-  if [ "$(http_code "https://deb.debian.org/debian/dists/bookworm/Release" 8)" = "200" ]; then ok "Debian apt 源可达：deb.debian.org"; else
-    bad "Debian apt 源不可达：deb.debian.org"
-    for m in "https://mirrors.aliyun.com" "https://mirrors.tuna.tsinghua.edu.cn" "https://mirrors.ustc.edu.cn"; do
+  # APT_MIRROR 留空 = 用官方 deb.debian.org（不是默认；Dockerfile/compose 默认是国内阿里云）
+  if [ "$(http_code "http://deb.debian.org/debian/dists/bookworm/Release" 8)" = "200" ]; then ok "Debian apt 源可达：deb.debian.org（当前设了 APT_MIRROR=\"\"）"; else
+    bad "Debian apt 官方源不可达：deb.debian.org"
+    for m in "http://mirrors.aliyun.com" "http://mirrors.tuna.tsinghua.edu.cn" "http://mirrors.ustc.edu.cn"; do
       if [ "$(http_code "${m}/debian/dists/bookworm/Release" 8)" = "200" ]; then
         echo "  → 修复：build.args 里设 APT_MIRROR: \"${m}\""; break
       fi
@@ -109,20 +116,23 @@ else
   v="$(sed -n 's/^[[:space:]]*KASM_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' "$COMPOSE" 2>/dev/null | head -1)"; v="${v:-1.5.2}"
   a="amd64"; [ "$arch" = "arm64" ] && a="arm64"
   off="https://github.com/kasmtech/KasmVNC/releases/download/v${v}/kasmvncserver_debian_bookworm_${v}_${a}.deb"
-  if [ "$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -r 0-0 "$off" 2>/dev/null)" = "206" ] || [ "$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -I "$off" 2>/dev/null)" = "200" ]; then ok "KasmVNC 官方源可达（v${v} ${a}）"; kasm_ok=1; fi
+  mirrors="$(sed -n 's/^[[:space:]]*KASM_GH_MIRRORS:[[:space:]]*"\([^"]*\)".*/\1/p' "$COMPOSE" 2>/dev/null | head -1)"
+  IFS=',' read -ra ms <<< "${mirrors-https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/}"
+  unset IFS
+  # 与 Dockerfile 顺序一致：先代理，再官方直连
+  for m in "${ms[@]}"; do
+    [ -n "$m" ] || continue
+    c="$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -r 0-0 "${m}${off}" 2>/dev/null || true)"
+    case "$c" in 206|200) ok "KasmVNC 可经代理下载：${m}"; kasm_ok=1; break ;; esac
+  done
   if [ "$kasm_ok" = "0" ]; then
-    mirrors="$(sed -n 's/^[[:space:]]*KASM_GH_MIRRORS:[[:space:]]*"\([^"]*\)".*/\1/p' "$COMPOSE" 2>/dev/null | head -1)"
-    IFS=',' read -ra ms <<< "${mirrors:-https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/}"
-    unset IFS
-    for m in "${ms[@]}"; do
-      [ -n "$m" ] || continue
-      c="$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -r 0-0 "${m}${off}" 2>/dev/null || true)"
-      case "$c" in 206|200) ok "KasmVNC 可经代理下载：${m}"; kasm_ok=1; break ;; esac
-    done
+    if [ "$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -r 0-0 "$off" 2>/dev/null)" = "206" ] || [ "$(curl -s -o /dev/null -L -m 10 -w '%{http_code}' -I "$off" 2>/dev/null)" = "200" ]; then
+      ok "KasmVNC 官方直连可达（v${v} ${a}；当前代理都不通）"; kasm_ok=1
+    fi
   fi
   if [ "$kasm_ok" = "0" ]; then
     bad "KasmVNC 官方与代理均不可达（v${v} ${a}）"
-    echo "  → 修复：把 kasmvncserver_debian_bookworm_${v}_${a}.deb 放到 docker/kasmvnc-cache/ 或 bootstrap/kasmvnc-cache/（并核对 KASM_SHA256），或在 KASM_URL 填可用地址"
+    echo "  → 修复：把 kasmvncserver_debian_bookworm_${v}_${a}.deb 放到 docker/kasmvnc-cache/ 或 bootstrap/kasmvnc-cache/（并核对 KASM_SHA256），或在 KASM_URL 填可达地址"
   fi
 fi
 

@@ -3,13 +3,14 @@
 #   docker compose -f docker-compose.yml -f docker-compose.autoheal.yml up -d
 #
 # 说明：单独放一个文件，是因为这需要额外拉 willfarrell/autoheal 镜像；
-#       国内拉不动 Docker Hub 时，主 compose 不受影响。
+#       默认已用国内镜像源（docker.m.daocloud.io）；可设 AUTOHEAL_IMAGE 换源，如
+#       AUTOHEAL_IMAGE=dockerproxy.net/willfarrell/autoheal:latest 或直连 willfarrell/autoheal:latest。
 # ⚠ 安全提示：autoheal 需要 /var/run/docker.sock（等价宿主机 root 权限）；
 #   镜像是 :latest 未固定版本，生产建议改成具体版本/digest 或只用于可信环境。
 #   若不想挂 socket，可不用本文件，改用宿主 cron 定时 `docker inspect` 检查后重启。
 services:
   autoheal:
-    image: willfarrell/autoheal:latest
+    image: "${AUTOHEAL_IMAGE:-docker.m.daocloud.io/willfarrell/autoheal:latest}"
     container_name: autoheal
     restart: unless-stopped
     environment:

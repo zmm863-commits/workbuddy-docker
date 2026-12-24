@@ -55,6 +55,19 @@ bash install.sh --password '你的密码'
 
 ## 配置
 
+### 下载源一览（默认优先国内；全部可换）
+
+| 下载内容 | 默认来源 | 换源方式 |
+|---|---|---|
+| 基础镜像 `debian:bookworm-slim` | `docker.m.daocloud.io/library/debian:bookworm-slim`（国内，同官方 digest） | `build.args.BASE_IMAGE`（备选 `docker.1ms.run/...`、`dockerproxy.net/...`、`hub.rat.dev/...`，或他机 `save` 导入） |
+| 系统包（apt：Chromium、fcitx5、Node.js、**python3**、xclip 等） | `http://mirrors.aliyun.com`（默认 `APT_MIRROR`，走 HTTP 以免极简基础镜像尚未装 CA 证书时 HTTPS 校验失败） | `build.args.APT_MIRROR`；备选 `http://mirrors.tuna.tsinghua.edu.cn`、`http://mirrors.ustc.edu.cn`、`http://mirrors.cloud.tencent.com`；设 `""` 回官方 deb.debian.org |
+| KasmVNC 1.5.2 包 | 先 GitHub 代理前缀（`ghfast.top` / `gh-proxy.com` / `ghproxy.net`），再直连 GitHub 官方；本地 `kasmvnc-cache/` 优先；每个来源都校验 sha256 | `build.args.KASM_GH_MIRRORS`（设 `""` 只直连官方）、`KASM_URL`，或把 .deb 放入 `kasmvnc-cache/` 离线 |
+| WorkBuddy 官方 Linux 客户端 | 腾讯更新接口 `copilot.tencent.com` + 下载 `download.codebuddy.cn`（国内） | `build.args.DEB_URL` + `DEB_SHA256` 钉死版本；`UPDATE_API` |
+| 自动签到组件 `signin.py` | **已随镜像/部署包内置**（固定提交，运行时无需下载） | 更新镜像时替换 `docker/auto-signin/` 并同步 `UPSTREAM.md` |
+| 可选 Caddy 反代镜像 | `docker.m.daocloud.io/library/caddy:2-alpine`（国内） | 环境变量 `CADDY_IMAGE`（如 `dockerproxy.net/library/caddy:2-alpine` 或 `caddy:2-alpine`） |
+| 可选 autoheal 镜像 | `docker.m.daocloud.io/willfarrell/autoheal:latest`（国内） | 环境变量 `AUTOHEAL_IMAGE` |
+| Python 第三方包 | **无**（自动签到脚本只用标准库；不 pip install） | — |
+
 ### 构建参数（compose 的 `build.args` 或 `docker compose build --build-arg`）
 
 | 参数 | 默认 | 说明 |
@@ -66,9 +79,9 @@ bash install.sh --password '你的密码'
 | `KASM_VERSION` / `KASM_URL` | `1.5.2` / 空 | KasmVNC 版本；`KASM_URL` 可覆盖为镜像/内网包地址 |
 | `DEB_ALLOWED_HOSTS` | 官方下载域名列表 | 更新接口返回下载地址的域名白名单 |
 | `BASE_IMAGE` | `docker.m.daocloud.io/library/debian:bookworm-slim` | 基础镜像（国内源，同官方 digest）；直连 Docker Hub 可改回 `debian:bookworm-slim`；也不通时换 `docker.1ms.run/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim` / `hub.rat.dev/library/debian:bookworm-slim`，或他机导入同名镜像 |
-| `APT_MIRROR` | 空 | Debian 源主机前缀（如 `https://mirrors.aliyun.com`）；留空用官方 deb.debian.org |
+| `APT_MIRROR` | `http://mirrors.aliyun.com` | Debian apt 源主机前缀（**默认国内阿里云**，含 `python3`/xclip/Chromium 等系统包）；用 http 避免基础镜像尚无 CA 证书；可换 `http://mirrors.tuna.tsinghua.edu.cn` / `http://mirrors.ustc.edu.cn` / `http://mirrors.cloud.tencent.com`；设空回官方 deb.debian.org |
 | `KASM_SHA256` | 空（内置 1.5.2 实际哈希） | 覆盖 KasmVNC 包校验值（换版本/自备包时） |
-| `KASM_GH_MIRRORS` | `https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/` | GitHub 直连失败时依次尝试的代理前缀（每个下载都校验 sha256）；直连可用时设空 |
+| `KASM_GH_MIRRORS` | `https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/` | 先依次尝试这些 GitHub 代理前缀，全部失败再直连 GitHub 官方（每个来源都校验 sha256）；只直连官方就设空；本地 `kasmvnc-cache/` 优先于在线 |
 
 ### 运行环境变量（compose 的 `environment`）
 
