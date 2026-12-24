@@ -24,7 +24,7 @@
 
 ## 快速开始
 
-需要 Docker + Compose。构建要能拉基础镜像 `debian:bookworm-slim`、访问 `download.codebuddy.cn`（WorkBuddy 包）与 KasmVNC 包（GitHub，失败自动走内置代理并校验 sha256）。**Docker Hub 国内常拉不动**：把 `build.args.BASE_IMAGE` 换成镜像源（如 `docker.1ms.run/library/debian:bookworm-slim`）或他机 `docker save` 后导入，详见 [部署说明 §3.6](deploy/部署说明.md)。
+需要 Docker + Compose。构建要能拉基础镜像（默认走国内镜像源 `docker.m.daocloud.io/library/debian:bookworm-slim`，与官方同 digest；直连 Docker Hub 可把 `build.args.BASE_IMAGE` 改回 `debian:bookworm-slim`）、访问 `download.codebuddy.cn`（WorkBuddy 包）与 KasmVNC 包（GitHub，失败自动走内置代理并校验 sha256）。镜像源也不通时见 [部署说明 §3.6](deploy/部署说明.md)。
 
 ```bash
 # 1. 解压到一个目录（tar.gz 或 zip 都行）
@@ -42,7 +42,7 @@ bash install.sh --password '你的密码'
 首次构建 10~15 分钟（装依赖约 600MB + 下载客户端约 400~430MB），构建完容器自动启动。没有构建条件时也可在别的机器 `bash scripts/build-image.sh` 预构建后导入镜像 tar。
 
 > **构建卡在 `load metadata … debian:bookworm-slim` / `dial tcp … i/o timeout`？** 这是拉不到 Docker Hub，不是 compose 的问题：
-> ① 把 compose `build.args.BASE_IMAGE` 改成可达镜像源（`docker.1ms.run/library/debian:bookworm-slim` / `docker.1panel.live/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim`，哪个通用哪个），或给 NAS Docker 配镜像加速；② 或他机 `docker pull debian:bookworm-slim && docker save -o debian-bookworm-slim.tar debian:bookworm-slim` → NAS「镜像 → 导入」后重建。后续若卡在 KasmVNC 下载：新版会自动换 GitHub 代理（仍校验 sha256），也可把 deb 放进 `bootstrap/kasmvnc-cache/` 离线构建。完整步骤见 [部署说明 §3.6](deploy/部署说明.md)。
+> ① 新版默认已走国内镜像源 `docker.m.daocloud.io/library/debian:bookworm-slim`；若你网络连它也超时，换 `docker.1ms.run/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim` / `hub.rat.dev/library/debian:bookworm-slim`（可用性以实测为准），或给 NAS Docker 配镜像加速；② 或他机 `docker pull debian:bookworm-slim && docker save -o debian-bookworm-slim.tar debian:bookworm-slim` → NAS「镜像 → 导入」后重建。后续若卡在 KasmVNC 下载：新版会自动换 GitHub 代理（仍校验 sha256），也可把 deb 放进 `bootstrap/kasmvnc-cache/` 离线构建。完整步骤见 [部署说明 §3.6](deploy/部署说明.md)。
 
 打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码见 **`state/vnc-password.txt`**（或 `install.sh`/compose 里设的值），桌面里点 **Sign In** 用手机扫码登录。传文件点桌面右下角「📎 传文件」（自动带 token；token 也可在 `state/upload-token.txt` 查）。
 
@@ -60,7 +60,7 @@ bash install.sh --password '你的密码'
 | `UPDATE_API` | `https://copilot.tencent.com/v2/update` | 官方更新接口 |
 | `KASM_VERSION` / `KASM_URL` | `1.5.2` / 空 | KasmVNC 版本；`KASM_URL` 可覆盖为镜像/内网包地址 |
 | `DEB_ALLOWED_HOSTS` | 官方下载域名列表 | 更新接口返回下载地址的域名白名单 |
-| `BASE_IMAGE` | `debian:bookworm-slim` | 基础镜像；Docker Hub 不通时换镜像源地址（如 `docker.1ms.run/library/debian:bookworm-slim`），或他机导入同名镜像 |
+| `BASE_IMAGE` | `docker.m.daocloud.io/library/debian:bookworm-slim` | 基础镜像（国内源，同官方 digest）；直连 Docker Hub 可改回 `debian:bookworm-slim`；也不通时换 `docker.1ms.run/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim` / `hub.rat.dev/library/debian:bookworm-slim`，或他机导入同名镜像 |
 | `APT_MIRROR` | 空 | Debian 源主机前缀（如 `https://mirrors.aliyun.com`）；留空用官方 deb.debian.org |
 | `KASM_SHA256` | 空（内置 1.5.2 实际哈希） | 覆盖 KasmVNC 包校验值（换版本/自备包时） |
 | `KASM_GH_MIRRORS` | `https://ghfast.top/,https://gh-proxy.com/,https://ghproxy.net/` | GitHub 直连失败时依次尝试的代理前缀（每个下载都校验 sha256）；直连可用时设空 |

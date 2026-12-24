@@ -1,11 +1,11 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.1.1 .
-# 导出：docker save workbuddy-client:1.1.1 -o workbuddy-client-1.1.1-amd64.tar
+# 构建：docker build -t workbuddy-client:1.1.2 .
+# 导出：docker save workbuddy-client:1.1.2 -o workbuddy-client-1.1.1-amd64.tar
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
-#   BASE_IMAGE=debian:bookworm-slim  基础镜像；Docker Hub 直连不通时改成镜像源（如 docker.1ms.run/library/debian:bookworm-slim）
+#   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
 #   APT_MIRROR=""                    可选：Debian 源主机前缀（如 https://mirrors.aliyun.com）；留空用 deb.debian.org
 #   TARGETARCH / TARGETPLATFORM  由 buildx/Compose 自动提供（amd64/arm64）
 #   KASM_VERSION=1.5.2  KASM_URL=""      KasmVNC 官方包版本；KASM_URL 可覆盖为镜像/本地地址
@@ -16,7 +16,7 @@
 #   DEB_URL="" / DEB_SHA256=""  成对填写=钉死客户端版本（跳过更新接口）
 #   WB_CACHE_BUST=""  任意新值让「取最新客户端」这一层缓存失效（升级时传时间戳）
 #   DEB_ALLOWED_HOSTS="download.codebuddy.cn,www.workbuddy.cn,download.workbuddy.cn,copilot.tencent.com"
-ARG BASE_IMAGE=debian:bookworm-slim
+ARG BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -182,7 +182,7 @@ RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh 
     mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace
 
 LABEL org.opencontainers.image.title="workbuddy-client" \
-      org.opencontainers.image.version="1.1.1" \
+      org.opencontainers.image.version="1.1.2" \
       org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]
