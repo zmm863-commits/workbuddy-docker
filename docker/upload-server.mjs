@@ -43,6 +43,10 @@ const UPLOAD_MAX_CONCURRENT = Math.max(1, Number(process.env.UPLOAD_MAX_CONCURRE
 const CLIPBOARD_BRIDGE = /^(1|on|true|yes)$/i.test(process.env.CLIPBOARD_BRIDGE || '');
 const CLIP_DISPLAY = process.env.CLIPBOARD_DISPLAY || ':1';
 const VERSION_FILE = process.env.VERSION_FILE || '/opt/wb/meta/client.env';
+const APP_HOME = process.env.APP_HOME || '/opt/wb';
+const AUTO_SIGNIN_ENABLED = /^(1|on|true|yes)$/i.test(process.env.AUTO_SIGNIN || '');
+const AUTO_SIGNIN_LOG = process.env.AUTO_SIGNIN_LOG || path.join(APP_HOME, 'logs', 'auto-signin.log');
+const AUTO_SIGNIN_LAST = path.join(process.env.AUTO_SIGNIN_STATE_DIR || path.join(APP_HOME, 'state', 'auto-signin'), 'last.json');
 const UPDATE_API = process.env.UPDATE_API || 'https://copilot.tencent.com/v2/update';
 const FIELD_MAX = 64 * 1024;
 const JSON_BODY_MAX = 1024 * 1024;
@@ -665,6 +669,11 @@ async function statusPayload() {
     longscroll: longscrollStats(),
     clipboard: { enabled: CLIPBOARD_BRIDGE },
     notify: { webhook: !!process.env.NOTIFY_WEBHOOK_URL, apprise: !!process.env.NOTIFY_APPRISE_URL },
+    autoSignin: (() => {
+      let last = null;
+      try { last = JSON.parse(fs.readFileSync(AUTO_SIGNIN_LAST, 'utf8')); } catch {}
+      return { enabled: AUTO_SIGNIN_ENABLED, last, log: AUTO_SIGNIN_LOG };
+    })(),
   };
 }
 

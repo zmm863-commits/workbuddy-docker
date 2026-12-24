@@ -175,6 +175,17 @@ services:
       NOTIFY_APPRISE_KEY: ""
       NOTIFY_APPRISE_URLS: ""
 
+      # ---- 可选：自动签到与成长中心（默认 off；第三方 MIT 组件，非官方接口，仅本人账号，使用风险自担）----
+      # 开启后：每天 AUTO_SIGNIN_AT 跑签到+成长中心，每 AUTO_SIGNIN_POLL_HOURS 小时轮询补签/成长中心
+      # 结果日志 logs/auto-signin.log，最近结果在 /status 的 autoSignin 字段；领到奖励或异常时才走上面的通知通道
+      # 绑定账号：bash scripts/auto-signin.sh help（数据在 state/auto-signin/accounts，含登录凭据快照，注意备份保密）
+      AUTO_SIGNIN: "off"
+      AUTO_SIGNIN_AT: "00:05"
+      AUTO_SIGNIN_POLL_HOURS: "4"
+      AUTO_SIGNIN_RUN_ON_START: "on"
+      # 可选 Server酱 Turbo/³ SendKey（由脚本自身在每日运行后发送汇报；与 Webhook/Apprise 可并存）
+      WORKBUDDY_SERVERCHAN_SENDKEY: ""
+
     # ---- 持久化目录 ----
     # app 与 bootstrap 在镜像里
     # 这里只挂需要保留的数据（相对路径；默认 ./home 等，多实例时 .env 设 DATA_DIR=./instances/<名字>）

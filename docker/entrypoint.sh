@@ -190,7 +190,7 @@ printf '%s\n' "$UPLOAD_TOKEN" > "$UPLOAD_TOKEN_FILE"
 chmod 600 "$UPLOAD_TOKEN_FILE" 2>/dev/null || true
 
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
-  INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$APP_HOME/meta/client.env" \
+  APP_HOME="$APP_HOME" INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$APP_HOME/meta/client.env" \
     UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" \
     DESKTOP_PUBLIC_PORT="$DESKTOP_PUBLIC_PORT" DESKTOP_PUBLIC_URL="$DESKTOP_PUBLIC_URL" \
     nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
@@ -474,6 +474,31 @@ check_client_update() {
   fi
 }
 ( check_client_update || true ) &
+
+# ---- 可选：自动签到调度（默认 off；仅操作本人账号；第三方 MIT 组件，非官方接口，使用风险自担）----
+case "${AUTO_SIGNIN:-off}" in
+  on|ON|1|true|TRUE|yes|YES)
+    mkdir -p "$APP_HOME/state/auto-signin/accounts"
+    chmod 700 "$APP_HOME/state/auto-signin" "$APP_HOME/state/auto-signin/accounts" 2>/dev/null || true
+    if [ ! -f "$APP_HOME/bootstrap/auto-signin/scheduler.mjs" ] || [ ! -f "$APP_HOME/bootstrap/auto-signin/signin.py" ]; then
+      log "警告：AUTO_SIGNIN=on 但镜像缺少 auto-signin 组件（需重建镜像）"
+    elif ! command -v python3 >/dev/null 2>&1; then
+      log "警告：AUTO_SIGNIN=on 但镜像缺少 python3（需重建镜像）"
+    else
+      APP_HOME="$APP_HOME" HOME="$HOME" \
+        WORKBUDDY_EXE="${WORKBUDDY_EXE:-$APP_HOME/app/workbuddy}" \
+        AUTO_SIGNIN_LOG="$APP_HOME/logs/auto-signin.log" \
+        AUTO_SIGNIN_STATE_DIR="$APP_HOME/state/auto-signin" \
+        AUTO_SIGNIN_ACCOUNTS_DIR="$APP_HOME/state/auto-signin/accounts" \
+        nohup node "$APP_HOME/bootstrap/auto-signin/scheduler.mjs" \
+        >> "$APP_HOME/logs/auto-signin-scheduler.log" 2>&1 &
+      log "自动签到调度：已启用（每日 ${AUTO_SIGNIN_AT:-00:05} + 每 ${AUTO_SIGNIN_POLL_HOURS:-4} 小时；日志 logs/auto-signin.log；只操作本人账号，风险自担）"
+    fi
+    ;;
+  *)
+    log "自动签到：未启用（默认 off；compose 设 AUTO_SIGNIN=on 开启）"
+    ;;
+esac
 
 # 跟随 Xvnc 生命周期：不能用裸 wait —— 后台任务（上传页等）一退出就会把容器带走
 log "进入守护循环（跟随 Xvnc 生命周期）"

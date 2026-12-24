@@ -53,7 +53,7 @@ RUN set -e; \
       libsecret-1-0 libgbm1 libasound2 libdrm2 libxkbcommon0 libuuid1 \
       libxrandr2 libxcomposite1 libxdamage1 libxfixes3 libxt6 libcups2 \
       libcanberra-gtk3-module xdg-desktop-portal xdg-desktop-portal-gtk \
-      fonts-noto-cjk dbus-x11 nodejs \
+      fonts-noto-cjk dbus-x11 nodejs python3 \
       fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-configtool \
     && rm -rf /var/lib/apt/lists/*
 
@@ -170,11 +170,13 @@ COPY docker/healthcheck.sh     /opt/wb/bootstrap/healthcheck.sh
 COPY docker/selfcheck.sh       /opt/wb/bootstrap/selfcheck.sh
 COPY docker/fcitx5-profile     /opt/wb/bootstrap/fcitx5-profile
 COPY docker/longscroll/         /opt/wb/bootstrap/longscroll/
+COPY docker/auto-signin/        /opt/wb/bootstrap/auto-signin/
 COPY docker/wb-chromium        /usr/local/bin/wb-chromium
 COPY docker/workbuddy.desktop  /usr/share/applications/workbuddy.desktop
 
 RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh /opt/wb/bootstrap/selfcheck.sh \
       /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs \
+      /opt/wb/bootstrap/auto-signin/run.sh /opt/wb/bootstrap/auto-signin/scheduler.mjs \
       /opt/wb/bootstrap/longscroll/scripts/longscroll-mcp.mjs \
       /usr/local/bin/wb-chromium \
     && ln -sfn /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs /usr/local/bin/longscroll \

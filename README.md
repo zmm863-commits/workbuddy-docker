@@ -23,6 +23,7 @@
 | 性能可调 | `lite` / `balanced` / `quality` 三档（15 / 20 / 24fps + 编码线程 + 画质），按 NAS 的 CPU 取舍 |
 | 多架构 | x86_64 与 ARM64 都支持（官方客户端与 KasmVNC 都按架构取包） |
 | 密码与 token | 首次启动随机生成并写入 `state/`（600），**不打印到日志**；重启复用，不再每次重启换密码 |
+| 自动签到（可选，v1.2.0） | 默认 `off`；`AUTO_SIGNIN=on` 后容器内每天 00:05 + 每 4 小时执行内置的第三方签到脚本（MIT，来源与固定提交见 `docker/auto-signin/UPSTREAM.md`）：领取本人 WorkBuddy 每日签到与成长中心奖励，支持多账号凭据快照；日志 `logs/auto-signin.log`，最近结果进 `/status` 的 `autoSignin`，仅领到奖励/异常时走通知通道。非官方接口、仅操作本人账号、默认不启用，风险自担 |
 | 长卷 LongScroll | 自带 WorkBuddy Skill + MCP 连接器：四段式工作笔记、交接锚点、窗口 BM25 回查、原始会话导入、固定规则与脱敏；v1.2.0 增加 `longscroll report` 周报（[复刻说明](docs/长卷复刻说明.md)） |
 | 安全默认 | 默认随机密码 + 上传 token；`no-new-privileges`、`cap_drop NET_RAW`；提供反代/VPN 文档 |
 
@@ -84,6 +85,11 @@ bash install.sh --password '你的密码'
 | `CLIPBOARD_BRIDGE` | `off` | `on` 启用 `/clip` 文本剪贴板桥（容器内 xclip + `DISPLAY=:1`） |
 | `PGID` | 空 | 填 NAS 普通用户 gid：workspace/inbox 组可写 + setgid + umask 0002（不改进程 uid） |
 | `NOTIFY_WEBHOOK_URL` / `NOTIFY_APPRISE_URL` | 空 | 事件通知（健康失败/上传完成/新版）；Apprise 可配 `NOTIFY_APPRISE_KEY`、`NOTIFY_APPRISE_URLS` |
+| `AUTO_SIGNIN` | `off` | 可选自动签到开关：`on` 启用（非官方接口，仅本人账号，风险自担）；`off` 时仍可手动 `scripts/auto-signin.sh` |
+| `AUTO_SIGNIN_AT` | `00:05` | 每日签到时间（本地时区，`TZ` 生效；HH:MM） |
+| `AUTO_SIGNIN_POLL_HOURS` | `4` | 轮询间隔小时（0=关闭；轮询会补签并领成长中心，空跑不写日志不通知） |
+| `AUTO_SIGNIN_RUN_ON_START` | `on` | 容器启动约 20 秒后先补跑一次轮询（适合夜间关机的 NAS）；`off` 关闭 |
+| `WORKBUDDY_SERVERCHAN_SENDKEY` | 空 | 可选 Server酱 Turbo/³ SendKey（由脚本每日推送汇报；与 Webhook/Apprise 可并存） |
 | `CONTAINER_NAME` / `DATA_DIR` | `workbuddy-client` / `.` | 多实例参数；`DATA_DIR=./instances/<名字>` 分开数据目录，`DESKTOP_PUBLIC_PORT` 与 `UPLOAD_PUBLISH_PORT`/`UPLOAD_PUBLIC_PORT` 换新端口 |
 | `DESKTOP_PUBLIC_URL` / `UPLOAD_PUBLIC_URL` | 空 | 反代/HTTPS/路径前缀时填完整 URL（如 `https://nas.example.com/`、`https://nas.example.com/inbox`） |
 | `MAX_UPLOAD_MB` | `512` | 收件箱单次上传上限（MB）；流式落盘，不占内存 |
@@ -115,6 +121,12 @@ bash scripts/restore.sh ./backups/workbuddy-backup-<时间>.tar.gz.age --dry-run
 bash scripts/restore.sh ./backups/workbuddy-backup-<时间>.tar.gz.age --yes      # 停容器→恢复→拉起
 
 # 长卷周报（容器内：longscroll report --days 7 --out /opt/wb/workspace/周报.md）
+
+# 可选自动签到（默认 off；compose 设 AUTO_SIGNIN: "on" 后才会定时运行；以下命令随时可手动执行）
+bash scripts/auto-signin.sh doctor      # 检查凭据格式/客户端运行时（不联网、不领取）
+bash scripts/auto-signin.sh status      # 只查今日是否已签（只读）
+bash scripts/auto-signin.sh auto        # 立即执行签到 + 成长中心（幂等）
+bash scripts/auto-signin.sh bind work   # 多账号：绑定当前登录账号；详见 help
 ```
 
 - **可选通知**：`NOTIFY_WEBHOOK_URL`（POST JSON `{source,event,title,text,time}`）或 `NOTIFY_APPRISE_URL`（Apprise API，POST `/notify[/key]` `{title,body,type}`）。事件：`health`（仅在正常→失败时一次，恢复清标记）、`upload`/`workspace`（文件落盘后）、`update`（启动发现新版且版本变化时一次）。
@@ -123,6 +135,7 @@ bash scripts/restore.sh ./backups/workbuddy-backup-<时间>.tar.gz.age --yes    
 - **可选 HTTPS 反代**：建 `.env` 设 `WB_DOMAIN`（+ `ACME_EMAIL`），把主 compose 的 23880/23881 改绑 `127.0.0.1` 或删除，然后 `docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d`；入口 `https://<域名>/` 与 `/inbox/`。只服务完整桌面远程访问——手机端日常用官方远程助理即可（不开任何 NAS 公网端口）。
 - **多实例**：在 `.env` 设 `CONTAINER_NAME`、`DESKTOP_PUBLIC_PORT`、`UPLOAD_PUBLISH_PORT`、`UPLOAD_PUBLIC_PORT`、`DATA_DIR=./instances/<名字>`，用不同 `-p` 项目名或独立目录运行；同账号多端可能互踢，建议不同账号。
 - **实验性 CLI**：`scripts/cli.sh -p "回复 ok" --max-turns 1`；是否共享桌面登录态需真机验证（若报 `Authentication required` 即不可用，详见 [长卷复刻说明](docs/长卷复刻说明.md) 末尾与周期文档）。
+- **可选自动签到**：默认 `AUTO_SIGNIN: "off"`；设 `on` 并重建容器后，容器内调度每日 `AUTO_SIGNIN_AT`（默认 00:05）跑 `silent`、每 `AUTO_SIGNIN_POLL_HOURS`（默认 4）小时跑 `silent-poll`，启动 20 秒后补跑一次（`AUTO_SIGNIN_RUN_ON_START=off` 可关）。组件在镜像内 `bootstrap/auto-signin/`（第三方便携脚本 `signin.py`，MIT，固定提交与校验见 `UPSTREAM.md`；本项目的调度器与 `run.sh` 在同目录），依赖镜像新增的 `python3`；账号快照在 `state/auto-signin/accounts/`（700/600，属敏感数据，备份覆盖到 `state/`）；日志 `logs/auto-signin.log`；`/status` 的 `autoSignin` 与状态页显示最近一次结果；领到奖励或异常时通过 `NOTIFY_*` 推送。切号绑定时不要在客户端点「退出登录」，并先按上游 README 操作。**非官方接口、仅本人账号、默认关闭，账号/条款风险自担。**
 
 ## 升级客户端
 
@@ -157,6 +170,8 @@ scripts/restore.sh      # 校验/解密/停容器/恢复/拉起（--dry-run 只�
 scripts/doctor.sh       # 构建/网络体检（BASE_IMAGE、apt、KasmVNC、更新接口、端口、磁盘）
 scripts/selfcheck.sh    # 宿主入口：docker exec 容器内自检
 scripts/cli.sh          # 实验性：内置 CodeBuddy CLI 无头入口（默认不启用，先真机验证）
+scripts/auto-signin.sh  # 可选自动签到：docker exec 手动查询/绑定/执行（AUTO_SIGNIN=off 时也能用）
+docker/auto-signin/     # 可选签到组件：上游 signin.py（MIT，UPSTREAM.md 固定提交）+ 本项目 scheduler.mjs / run.sh
 scripts/restart-daily.sh# 可选：每天重启（-t 30）
 docs/开发周期-v1.2.0-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
 ```

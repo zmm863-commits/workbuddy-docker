@@ -101,6 +101,35 @@ if [ "${CHECK_CLIENT_UPDATE:-on}" != "off" ]; then
   fi
 fi
 
+# 8) 可选：自动签到（AUTO_SIGNIN；默认 off）
+if command -v python3 >/dev/null 2>&1; then
+  pass "python3 可用（$(python3 --version 2>&1 | head -1)）"
+else
+  if printf '%s' "${AUTO_SIGNIN:-off}" | grep -qiE '^(on|1|true|yes)$'; then fail "AUTO_SIGNIN=on 但缺少 python3（需重建镜像）"; else warn "未安装 python3（自动签到模块不可用；需重建镜像）"; fi
+fi
+if [ -f "$APP_HOME/bootstrap/auto-signin/signin.py" ] && [ -f "$APP_HOME/bootstrap/auto-signin/scheduler.mjs" ]; then
+  pass "自动签到组件存在（signin.py + scheduler.mjs）"
+else
+  warn "镜像缺少 auto-signin 组件（需重建镜像）"
+fi
+if printf '%s' "${AUTO_SIGNIN:-off}" | grep -qiE '^(on|1|true|yes)$'; then
+  pass "自动签到已启用（每日 ${AUTO_SIGNIN_AT:-00:05}，轮询每 ${AUTO_SIGNIN_POLL_HOURS:-4} 小时；仅本人账号，风险自担）"
+  lastf="$APP_HOME/state/auto-signin/last.json"
+  if [ -s "$lastf" ]; then
+    summary="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=j.report||j.result||"(无)";console.log((j.lastAttemptAt||"?")+" · "+(j.lastAction||"?")+" · "+(j.result||"?")+" · "+String(r).slice(0,140));}catch(e){console.log("读取失败")}' "$lastf" 2>/dev/null || true)"
+    pass "最近一次签到：${summary}"
+  else
+    warn "自动签到尚未运行（启动约 20 秒后补跑 silent-poll，或等待 ${AUTO_SIGNIN_AT:-00:05}）"
+  fi
+  if node -e 'const fs=require("fs");const needle="auto-"+"signin/"+"sched"+"uler.mjs";let found=false;for(const d of fs.readdirSync("/proc")){if(!/^\d+$/.test(d))continue;try{if(fs.readFileSync("/proc/"+d+"/cmdline","utf8").includes(needle))found=true;}catch{}}process.exit(found?0:1)' 2>/dev/null; then
+    pass "自动签到调度器进程在运行"
+  else
+    warn "未见调度器进程（看 logs/auto-signin-scheduler.log）"
+  fi
+else
+  warn "自动签到未启用（默认 off；compose 设 AUTO_SIGNIN=on 开启）"
+fi
+
 echo
 echo "访问方式（按 compose 的 DESKTOP_PUBLIC_PORT / UPLOAD_PUBLIC_PORT）："
 echo "  桌面   http://<NAS-IP>:${DESKTOP_PUBLIC_PORT:-23880}/   用户 ${VNC_USER:-root}，密码见 state/vnc-password.txt"
