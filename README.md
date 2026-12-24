@@ -14,12 +14,16 @@
 | 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，分辨率自适应；编码默认按 20fps / 2 线程 / 关无损帧调过 |
 | 中文输入 | 内置 fcitx5 拼音（含配置工具），`Ctrl+Space` 切换；双向复制粘贴 |
 | 传文件 | 桌面右下角「📎 传文件」上传页：流式落盘、token 鉴权、同源/CSRF 校验、并发与大小上限；文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
+| 文件与状态页（v1.2.0） | 同一上传页升级为四个页签：**收件箱**（进度条、下载、删除、清空、总量配额 `INBOX_MAX_MB`、过期自动清理 `INBOX_KEEP_DAYS`）、**工作空间**（在 `/opt/wb/workspace` 内浏览/上传/下载/删除，不暴露 dotfiles/软链）、**状态**（客户端版本 vs 官方最新、进程、内存/磁盘、上传队列、长卷计数）、**剪贴板**（可选文本桥） |
+| 自检与通知（v1.2.0） | `scripts/doctor.sh` 构建/网络体检（源、apt、KasmVNC、更新接口、端口、磁盘，并给出可抄的 `build.args` 修复行）；`scripts/selfcheck.sh` 运行自检；可选 Webhook / Apprise 通知（健康检查失败、上传完成、新版客户端） |
+| 备份与恢复（v1.2.0） | `backup.sh` 支持保留最近 N 份（`--keep`）、`--encrypt`（age/gpg）；`restore.sh` 校验归档（拒绝对路径/`..`）、解密、停容器、恢复、拉起 |
+| 可选叠加（v1.2.0） | 多实例参数化（`CONTAINER_NAME` / `*_PUBLIC_PORT` / `DATA_DIR`）；`docker-compose.tls.yml` + `Caddyfile` 自动 HTTPS 反代（远程桌面用）；`PGID` 共享目录组可写；可选文本剪贴板桥 `CLIPBOARD_BRIDGE=on` |
 | 大容量目录 | `./workspace` 挂到 `/opt/wb/workspace`，并预置为默认工作空间；`./workspace/长卷` 指向长卷数据 |
 | 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查（Xvnc / workbuddy 进程 / Web / 上传服务） |
 | 性能可调 | `lite` / `balanced` / `quality` 三档（15 / 20 / 24fps + 编码线程 + 画质），按 NAS 的 CPU 取舍 |
 | 多架构 | x86_64 与 ARM64 都支持（官方客户端与 KasmVNC 都按架构取包） |
 | 密码与 token | 首次启动随机生成并写入 `state/`（600），**不打印到日志**；重启复用，不再每次重启换密码 |
-| 长卷 LongScroll | 自带 WorkBuddy Skill + MCP 连接器：四段式工作笔记、交接锚点、窗口 BM25 回查、原始会话导入、固定规则与脱敏（[复刻说明](docs/长卷复刻说明.md)） |
+| 长卷 LongScroll | 自带 WorkBuddy Skill + MCP 连接器：四段式工作笔记、交接锚点、窗口 BM25 回查、原始会话导入、固定规则与脱敏；v1.2.0 增加 `longscroll report` 周报（[复刻说明](docs/长卷复刻说明.md)） |
 | 安全默认 | 默认随机密码 + 上传 token；`no-new-privileges`、`cap_drop NET_RAW`；提供反代/VPN 文档 |
 
 ## 快速开始
@@ -74,16 +78,51 @@ bash install.sh --password '你的密码'
 | `VNC_PASSWORD_FILE` | 空 | 可选：从容器内文件读密码（compose secrets），优先于 `VNC_PASSWORD` |
 | `UPLOAD_TOKEN` | 空 | 上传页 token；留空=用/生成 `state/upload-token.txt` |
 | `UPLOAD_PUBLIC_PORT` | `23881` | 设 `none` = 不注入「传文件」按钮、不打提示（文件走 SMB 收件箱） |
+| `UPLOAD_PUBLISH_PORT` | `23881` | compose 发布到宿主机的端口（`ports` 左边）；多实例时与 `UPLOAD_PUBLIC_PORT` 一起改 |
+| `INBOX_MAX_MB` | `0` | 收件箱总容量配额（MB，0=不限）；超出时上传 413 |
+| `INBOX_KEEP_DAYS` | `0` | 收件箱自动清理 N 天前文件（0=关闭；启动 + 每小时） |
+| `CLIPBOARD_BRIDGE` | `off` | `on` 启用 `/clip` 文本剪贴板桥（容器内 xclip + `DISPLAY=:1`） |
+| `PGID` | 空 | 填 NAS 普通用户 gid：workspace/inbox 组可写 + setgid + umask 0002（不改进程 uid） |
+| `NOTIFY_WEBHOOK_URL` / `NOTIFY_APPRISE_URL` | 空 | 事件通知（健康失败/上传完成/新版）；Apprise 可配 `NOTIFY_APPRISE_KEY`、`NOTIFY_APPRISE_URLS` |
+| `CONTAINER_NAME` / `DATA_DIR` | `workbuddy-client` / `.` | 多实例参数；`DATA_DIR=./instances/<名字>` 分开数据目录，`DESKTOP_PUBLIC_PORT` 与 `UPLOAD_PUBLISH_PORT`/`UPLOAD_PUBLIC_PORT` 换新端口 |
 | `DESKTOP_PUBLIC_URL` / `UPLOAD_PUBLIC_URL` | 空 | 反代/HTTPS/路径前缀时填完整 URL（如 `https://nas.example.com/`、`https://nas.example.com/inbox`） |
 | `MAX_UPLOAD_MB` | `512` | 收件箱单次上传上限（MB）；流式落盘，不占内存 |
-| `PERF_PROFILE` | `balanced` | `lite`（2~6 画质/15fps/线程1）/ `balanced`（3~8/20fps/线程2）/ `quality`（4~8/24fps/auto） |
+| `PERF_PROFILE` | `auto` | `auto` 按容器 CPU/内存上限选档（≤2 核或 ≤4GB→`lite`；≥8 核且 ≥8GB→`quality`；其余 `balanced`）；也可手填 `lite`（2~6 画质/15fps/线程1）/ `balanced`（3~8/20fps/线程2）/ `quality`（4~8/24fps/auto） |
 | `RESOLUTION` / `FIXED_RESOLUTION` | `1440x900` / 空 | 空则跟随浏览器窗口；填 `1280x800` 之类则固定 |
 | `NODE_OPTIONS` | `--max-old-space-size=1024` | Node 堆上限（与 3g 内存限额匹配；大工作区可调大） |
 | `LONGSCROLL_MCP` | `on` | 启动时把长卷 MCP 合并写入 `~/.workbuddy/mcp.json`；`off` 关闭 |
 | `CHECK_CLIENT_UPDATE` | `on` | 启动后台查官方新版，有新版本只在日志提示重建镜像 |
 | `APP_READONLY` | `off` | 仅做 chmod 提示；root 下不构成写入限制，升级请重建镜像 |
 
-端口：桌面 `23880`、上传页 `23881`（宿主侧可改，改完同步 `*_PUBLIC_PORT`）。
+端口：桌面 `23880`、上传页 `23881`（宿主侧可改，改完同步 `*_PUBLIC_PORT`；发布端口在 `.env` 用 `DESKTOP_PUBLIC_PORT` / `UPLOAD_PUBLISH_PORT`）。
+
+## 运维与新增能力（v1.2.0）
+
+```bash
+# 构建/网络体检（构建前先跑，失败项会给可直接抄的修复行）
+bash scripts/doctor.sh
+
+# 运行自检（容器内 Xvnc/workbuddy/fcitx5 进程、服务、凭据、长卷、更新）
+bash scripts/selfcheck.sh
+# 或者直接看状态页：http://<NAS-IP>:23881/status?token=<state/upload-token.txt>（页面「状态」页签）
+
+# 文件页：桌面「📎 传文件」按钮进入 → 收件箱 / 工作空间 / 状态 / 剪贴板
+# 收件箱/work空间管理：页面上直接下载/删除；配额与过期清理在 compose 里设 INBOX_MAX_MB / INBOX_KEEP_DAYS
+
+# 备份与恢复（加密：设 BACKUP_AGE_RECIPIENT 或交互终端；也可 --encrypt 用 gpg）
+bash scripts/backup.sh --out ./backups --keep 7 --encrypt
+bash scripts/restore.sh ./backups/workbuddy-backup-<时间>.tar.gz.age --dry-run   # 只校验
+bash scripts/restore.sh ./backups/workbuddy-backup-<时间>.tar.gz.age --yes      # 停容器→恢复→拉起
+
+# 长卷周报（容器内：longscroll report --days 7 --out /opt/wb/workspace/周报.md）
+```
+
+- **可选通知**：`NOTIFY_WEBHOOK_URL`（POST JSON `{source,event,title,text,time}`）或 `NOTIFY_APPRISE_URL`（Apprise API，POST `/notify[/key]` `{title,body,type}`）。事件：`health`（仅在正常→失败时一次，恢复清标记）、`upload`/`workspace`（文件落盘后）、`update`（启动发现新版且版本变化时一次）。
+- **可选剪贴板桥**：`CLIPBOARD_BRIDGE: "on"` 后，文件页多出「剪贴板」页签（读/写容器 X 剪贴板文本，需镜像内 `xclip`；图片/富文本请用传文件）。默认关闭。
+- **可选 PGID**：`PGID: "1000"` 让 `workspace`/`inbox` 与新建文件对 NAS 普通用户所在组可写（setgid + umask 0002）；不改进程 uid，彻底非 root 运行仍属后续项。
+- **可选 HTTPS 反代**：建 `.env` 设 `WB_DOMAIN`（+ `ACME_EMAIL`），把主 compose 的 23880/23881 改绑 `127.0.0.1` 或删除，然后 `docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d`；入口 `https://<域名>/` 与 `/inbox/`。只服务完整桌面远程访问——手机端日常用官方远程助理即可（不开任何 NAS 公网端口）。
+- **多实例**：在 `.env` 设 `CONTAINER_NAME`、`DESKTOP_PUBLIC_PORT`、`UPLOAD_PUBLISH_PORT`、`UPLOAD_PUBLIC_PORT`、`DATA_DIR=./instances/<名字>`，用不同 `-p` 项目名或独立目录运行；同账号多端可能互踢，建议不同账号。
+- **实验性 CLI**：`scripts/cli.sh -p "回复 ok" --max-turns 1`；是否共享桌面登录态需真机验证（若报 `Authentication required` 即不可用，详见 [长卷复刻说明](docs/长卷复刻说明.md) 末尾与周期文档）。
 
 ## 升级客户端
 
@@ -110,10 +149,16 @@ docker/                 # 容器内脚本与配置（entrypoint / KasmVNC / 输�
 deploy/部署说明.md       # 完整部署手册（架构、配置、调优、排障）
 deploy/install.sh       # 可选：写入密码到 state/、建目录
 docs/                   # 截图、工程说明、生态与扩展、长卷复刻说明、反向代理与安全
+docker/Caddyfile / docker/docker-compose.tls.yml  # 可选 Caddy HTTPS 反代叠加
 scripts/pack.sh         # 打部署包
 scripts/build-image.sh  # 预构建镜像 tar（跨架构需 buildx）
-scripts/backup.sh       # 停容器 → 备份 home/state/workspace/inbox → 拉起
+scripts/backup.sh       # 停容器 → 备份（--keep N 轮转，--encrypt age/gpg）→ 拉起
+scripts/restore.sh      # 校验/解密/停容器/恢复/拉起（--dry-run 只校验）
+scripts/doctor.sh       # 构建/网络体检（BASE_IMAGE、apt、KasmVNC、更新接口、端口、磁盘）
+scripts/selfcheck.sh    # 宿主入口：docker exec 容器内自检
+scripts/cli.sh          # 实验性：内置 CodeBuddy CLI 无头入口（默认不启用，先真机验证）
 scripts/restart-daily.sh# 可选：每天重启（-t 30）
+docs/开发周期-v1.2.0-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
 ```
 
 ## 说明与边界

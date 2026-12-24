@@ -1,8 +1,8 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.1.2 .
-# 导出：docker save workbuddy-client:1.1.2 -o workbuddy-client-1.1.1-amd64.tar
+# 构建：docker build -t workbuddy-client:1.2.0 .
+# 导出：docker save workbuddy-client:1.2.0 -o workbuddy-client-1.2.0-amd64.tar
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
 #   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
@@ -48,7 +48,7 @@ RUN set -e; \
     apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils tzdata \
       fluxbox xdotool x11-xserver-utils \
-      chromium \
+      chromium xclip \
       libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 \
       libsecret-1-0 libgbm1 libasound2 libdrm2 libxkbcommon0 libuuid1 \
       libxrandr2 libxcomposite1 libxdamage1 libxfixes3 libxt6 libcups2 \
@@ -165,13 +165,15 @@ COPY docker/entrypoint.sh      /opt/wb/bootstrap/entrypoint.sh
 COPY docker/kasmvnc.yaml       /opt/wb/bootstrap/kasmvnc.yaml
 COPY docker/xstartup-kasm.sh   /opt/wb/bootstrap/xstartup-kasm.sh
 COPY docker/upload-server.mjs  /opt/wb/bootstrap/upload-server.mjs
+COPY docker/notify.mjs         /opt/wb/bootstrap/notify.mjs
 COPY docker/healthcheck.sh     /opt/wb/bootstrap/healthcheck.sh
+COPY docker/selfcheck.sh       /opt/wb/bootstrap/selfcheck.sh
 COPY docker/fcitx5-profile     /opt/wb/bootstrap/fcitx5-profile
 COPY docker/longscroll/         /opt/wb/bootstrap/longscroll/
 COPY docker/wb-chromium        /usr/local/bin/wb-chromium
 COPY docker/workbuddy.desktop  /usr/share/applications/workbuddy.desktop
 
-RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh \
+RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh /opt/wb/bootstrap/selfcheck.sh \
       /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs \
       /opt/wb/bootstrap/longscroll/scripts/longscroll-mcp.mjs \
       /usr/local/bin/wb-chromium \
@@ -182,7 +184,7 @@ RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh 
     mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace
 
 LABEL org.opencontainers.image.title="workbuddy-client" \
-      org.opencontainers.image.version="1.1.2" \
+      org.opencontainers.image.version="1.2.0" \
       org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]

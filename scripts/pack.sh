@@ -10,15 +10,17 @@ D="$STAGE/workbuddy-client-deploy"
 
 mkdir -p "$D/bootstrap" "$D/docs" "$D/deploy" "$D/scripts"
 # 容器内脚本（Dockerfile 里对应 COPY docker/…，包内改 COPY bootstrap/…）
-cp "$ROOT"/docker/{entrypoint.sh,kasmvnc.yaml,xstartup-kasm.sh,upload-server.mjs,fcitx5-profile,healthcheck.sh,parse-update.mjs,check-deps.mjs,wb-chromium,workbuddy.desktop} "$D/bootstrap/"
+cp "$ROOT"/docker/{entrypoint.sh,kasmvnc.yaml,xstartup-kasm.sh,upload-server.mjs,notify.mjs,selfcheck.sh,fcitx5-profile,healthcheck.sh,parse-update.mjs,check-deps.mjs,wb-chromium,workbuddy.desktop} "$D/bootstrap/"
 cp -r "$ROOT"/docker/longscroll "$D/bootstrap/longscroll"
 cp -r "$ROOT"/docker/kasmvnc-cache "$D/bootstrap/kasmvnc-cache"
-chmod +x "$D/bootstrap/wb-chromium"
+chmod +x "$D/bootstrap/wb-chromium" "$D/bootstrap/selfcheck.sh" "$D/bootstrap/healthcheck.sh"
 # compose 与安装/文档
 cp "$ROOT"/docker/docker-compose.yml "$D/"
 cp "$ROOT"/docker/docker-compose.autoheal.yml "$D/"          # 可选加固（叠加使用）
+cp "$ROOT"/docker/docker-compose.tls.yml "$D/"              # 可选 Caddy HTTPS 反代（叠加使用）
+cp "$ROOT"/docker/Caddyfile "$D/"                           # 上面 TLS 叠加的 Caddy 配置
 cp "$ROOT"/deploy/install.sh "$D/"
-cp "$ROOT"/scripts/{backup.sh,build-image.sh,restart-daily.sh} "$D/scripts/"
+cp "$ROOT"/scripts/{backup.sh,restore.sh,doctor.sh,selfcheck.sh,cli.sh,build-image.sh,restart-daily.sh} "$D/scripts/"
 cp "$ROOT"/deploy/部署说明.md "$D/DEPLOY.md"
 cp "$ROOT"/deploy/部署说明.md "$D/deploy/部署说明.md"
 cp "$ROOT"/README.md "$D/"
@@ -43,6 +45,8 @@ pairs = [
     ('docker/kasmvnc.yaml',       'bootstrap/kasmvnc.yaml'),
     ('docker/xstartup-kasm.sh',   'bootstrap/xstartup-kasm.sh'),
     ('docker/upload-server.mjs',  'bootstrap/upload-server.mjs'),
+    ('docker/notify.mjs',         'bootstrap/notify.mjs'),
+    ('docker/selfcheck.sh',       'bootstrap/selfcheck.sh'),
     ('docker/fcitx5-profile',     'bootstrap/fcitx5-profile'),
     ('docker/healthcheck.sh',     'bootstrap/healthcheck.sh'),
     ('docker/parse-update.mjs',   'bootstrap/parse-update.mjs'),
@@ -53,8 +57,14 @@ pairs = [
     ('docker/kasmvnc-cache/.gitkeep',  'bootstrap/kasmvnc-cache/.gitkeep'),
     ('docker/docker-compose.yml', 'docker-compose.yml'),
     ('docker/docker-compose.autoheal.yml','docker-compose.autoheal.yml'),
+    ('docker/docker-compose.tls.yml','docker-compose.tls.yml'),
+    ('docker/Caddyfile',          'Caddyfile'),
     ('deploy/install.sh',         'install.sh'),
     ('scripts/backup.sh',         'scripts/backup.sh'),
+    ('scripts/restore.sh',        'scripts/restore.sh'),
+    ('scripts/doctor.sh',         'scripts/doctor.sh'),
+    ('scripts/selfcheck.sh',      'scripts/selfcheck.sh'),
+    ('scripts/cli.sh',            'scripts/cli.sh'),
     ('scripts/build-image.sh',    'scripts/build-image.sh'),
     ('scripts/restart-daily.sh',  'scripts/restart-daily.sh'),
     ('deploy/部署说明.md',          'DEPLOY.md'),

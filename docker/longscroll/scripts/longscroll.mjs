@@ -40,7 +40,7 @@ function parse(argv) {
   const out = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--text' || a === '--from' || a === '--limit' || a === '--window' || a === '--grep' || a === '--dir') {
+    if (a === '--text' || a === '--from' || a === '--limit' || a === '--window' || a === '--grep' || a === '--dir' || a === '--days' || a === '--out') {
       out.flags[a.slice(2)] = argv[++i] ?? ''; continue;
     }
     if (a === '--errors' || a === '--stdin') { out.flags[a.slice(2)] = true; continue; }
@@ -315,6 +315,63 @@ function cmdHandoff(p) {
   console.error('用法：handoff write|list|read'); process.exit(2);
 }
 
+function cmdReport(p) {
+  const days = Math.max(1, Number(p.flags.days || 7) || 7);
+  const cutoff = Date.now() - days * 86400 * 1000;
+  const rules = readJSON(RULES, { rules: [] }).rules;
+  const notes = readText(NOTES).trim();
+  const st = readJSON(STATE, { window: 0, handoff: 0, imported: {} });
+  const fmtDate = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  const excerpt = (file) => {
+    const txt = readText(file);
+    const line = txt.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('<!--') && !l.startsWith('#'));
+    return redact((line || '').slice(0, 120));
+  };
+  const collect = (dir, re) => {
+    const all = fs.readdirSync(dir).filter((f) => re.test(f)).sort();
+    const recent = [];
+    for (const f of all) {
+      const full = path.join(dir, f);
+      let stt; try { stt = fs.statSync(full); } catch { continue; }
+      if (stt.mtimeMs >= cutoff) recent.push({ f, full, ms: stt.mtimeMs });
+    }
+    recent.sort((a, b) => b.ms - a.ms);
+    return { all, recent };
+  };
+  const w = collect(DIRS.windows, /^\d{4}\.md$/);
+  const h = collect(DIRS.handoffs, /^\d{4}\.md$/);
+  const imported = Object.values(st.imported || {});
+  const importedRecent = imported.filter((ms) => Number(ms) >= cutoff).length;
+  const lines = [];
+  lines.push(`# 长卷周报 · 近 ${days} 天`, '');
+  lines.push(`生成时间：${fmtDate(Date.now())}（${new Date().toISOString()}）  `);
+  lines.push(`数据目录：${ROOT}  `);
+  lines.push(`统计口径：文件修改时间落在近 ${days} 天内；内容已做基础脱敏（手机号/邮箱/证件号/密钥）。`, '');
+  lines.push('## 概览', '');
+  lines.push(`- 窗口归档：新增 ${w.recent.length} / 总计 ${w.all.length}（最新 #${currentNumber('window')}）`);
+  lines.push(`- 交接锚点：新增 ${h.recent.length} / 总计 ${h.all.length}（最新 #${currentNumber('handoff')}）`);
+  lines.push(`- 原始会话导入：新增 ${importedRecent} / 累计 ${imported.length} 个文件`);
+  lines.push(`- 固定规则：${rules.length} 条；工作笔记：${notes ? notes.length + ' 字符' : '空'}`);
+  lines.push('', '## 固定规则', '');
+  if (rules.length) rules.forEach((r, i) => lines.push(`${i + 1}. ${r}`)); else lines.push('（无）');
+  lines.push('', '## 工作笔记（当前）', '', notes ? redact(notes) : '（空）', '');
+  lines.push(`## 近 ${days} 天窗口`, '');
+  if (w.recent.length) w.recent.forEach(({ f, full, ms }) => lines.push(`- #${f.replace('.md', '')} · ${fmtDate(ms)} · ${excerpt(full) || '（无摘要行）'}`));
+  else lines.push('（无新增窗口）');
+  lines.push('', `## 近 ${days} 天交接锚点`, '');
+  if (h.recent.length) h.recent.forEach(({ f, full, ms }) => lines.push(`- #${f.replace('.md', '')} · ${fmtDate(ms)} · ${excerpt(full) || '（无摘要行）'}`));
+  else lines.push('（无新增交接）');
+  const body = lines.join('\n') + '\n';
+  if (p.flags.out) {
+    const out = path.resolve(String(p.flags.out));
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, body);
+    console.log(`已生成长卷周报：${out}（近 ${days} 天：窗口 ${w.recent.length}、交接 ${h.recent.length}）`);
+  } else {
+    process.stdout.write(body);
+  }
+}
+
 function cmdStatus() {
   const rules = readJSON(RULES, { rules: [] }).rules;
   const notes = readText(NOTES);
@@ -341,6 +398,7 @@ const HELP = `长卷 LongScroll · WorkBuddy 轻量版
   handoff write|list|read                 生成/查看四段式交接锚点
     handoff write --from <文件> | --text "..."
   status                                  数据目录与计数
+  report [--days 7] [--out <md文件>]       生成长卷周报（Markdown；默认打印到终端；内容基础脱敏）
   redact "文本"                            只看脱敏结果
   help                                    本帮助
 
@@ -356,6 +414,7 @@ switch (CMD) {
   case 'rules': cmdRules(p); break;
   case 'window': cmdWindow(p); break;
   case 'handoff': cmdHandoff(p); break;
+  case 'report': cmdReport(p); break;
   case 'status': cmdStatus(); break;
   case 'redact': console.log(redact(p.flags.text ?? (p._.slice(1).join(' ') || readStdin()))); break;
   default: console.error(`未知命令：${p._[0]}\n`); console.log(HELP); process.exit(2);

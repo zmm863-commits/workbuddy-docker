@@ -64,10 +64,9 @@ services:
         # 取「最新客户端」那一层的缓存破坏值：升级时改成任意新值（如日期时间）
         WB_CACHE_BUST: ""
     # 构建产物打这个 tag，重建/复用都认它
-    image: workbuddy-client:1.1.2
+    image: workbuddy-client:1.2.0
     # 固定容器名：日志、健康检查、脚本都按它写
-    container_name: workbuddy-client
-
+    container_name: "${CONTAINER_NAME:-workbuddy-client}"
     # ---- 运行策略 ----
     # NAS 开机自启、崩溃自动拉起
     # 手动 stop 后不再自启
@@ -90,10 +89,12 @@ services:
     #   反代只监听 127.0.0.1 时，可把下面两条左边改成 "127.0.0.1:23880:8444"。
     ports:
       # 远程桌面（KasmVNC，HTTP + Basic）
-      - "23880:8444"
-      # 收件箱上传页（需要 token；由桌面右下角「📎 传文件」按钮自动带上）
-      # VNC 没有文件通道，用它代替拖拽；不想发布就删掉或把 UPLOAD_PUBLIC_PORT 设为 none
-      - "23881:6082"
+      # 左边默认 23880，可用 .env 的 DESKTOP_PUBLIC_PORT 改（多实例/反代时用）
+      - "${DESKTOP_PUBLIC_PORT:-23880}:8444"
+      # 收件箱/工作空间/状态页（需要 token；由桌面右下角「📎 传文件」按钮自动带上）
+      # VNC 没有文件通道，用它代替拖拽；不想发布就删掉本行（此时 UPLOAD_PUBLIC_PORT 设 none 可隐藏桌面按钮）
+      # 多实例时把 UPLOAD_PUBLISH_PORT 与 UPLOAD_PUBLIC_PORT 一起改成同一新端口
+      - "${UPLOAD_PUBLISH_PORT:-23881}:6082"
       # 端口被占用时只改左边
       # 并同步下面的 *_PUBLIC_PORT
 
@@ -110,21 +111,21 @@ services:
       FIXED_RESOLUTION: ""
 
       # 性能档位（NAS 无 GPU，靠 CPU 编码）
+      #   auto     按容器 CPU 核数/内存上限自动选（≤2 核或 ≤4GB→lite；≥8 核且 ≥8GB→quality；其余 balanced）【默认】
       #   lite     画质 2~6 / 15fps / 编码线程 1，最流畅
-      #   balanced 画质 3~8 / 20fps / 编码线程 2，默认
+      #   balanced 画质 3~8 / 20fps / 编码线程 2
       #   quality  画质 4~8 / 24fps / 编码线程 auto，最清晰
-      PERF_PROFILE: "balanced"
+      # 手动填 lite/balanced/quality 仍可覆盖自动判定
+      PERF_PROFILE: "auto"
 
       # 容器内端口，一般不要动
       KASM_PORT: "8444"
       UPLOAD_PORT: "6082"
-
-      # 浏览器实际访问的端口
-      # 必须与上面 ports 的左边一致
-      DESKTOP_PUBLIC_PORT: "23880"
+      # 浏览器实际访问的端口（与上面 ports 左边一致；可在 .env 里统一改）
+      DESKTOP_PUBLIC_PORT: "${DESKTOP_PUBLIC_PORT:-23880}"
       # 桌面右下角「传文件」按钮指向它
       # 设成 "none" 则不发布、不显示按钮（文件走 SMB 收件箱）
-      UPLOAD_PUBLIC_PORT: "23881"
+      UPLOAD_PUBLIC_PORT: "${UPLOAD_PUBLIC_PORT:-23881}"
       # 反代/HTTPS/路径前缀场景：填桌面与上传页的完整 URL（留空 = 按协议+主机名+上面端口拼）
       # 例：DESKTOP_PUBLIC_URL: "https://nas.example.com/"
       #     UPLOAD_PUBLIC_URL:  "https://nas.example.com/inbox"
@@ -158,20 +159,38 @@ services:
       CHECK_CLIENT_UPDATE: "on"
       UPDATE_API: "https://copilot.tencent.com/v2/update"
 
+      # ---- 文件 / 状态 / 通知（v1.2.0+）----
+      # 收件箱总容量配额（MB，0=不限）：超出时上传返回 413（流式计数，不会整包进内存）
+      INBOX_MAX_MB: "0"
+      # 收件箱自动清理 N 天前的文件（0=关闭；启动时 + 每小时）
+      INBOX_KEEP_DAYS: "0"
+      # 可选文本剪贴板桥："on" 启用 /clip API（需镜像内 xclip；默认 off）
+      CLIPBOARD_BRIDGE: "off"
+      # 可选：共享目录组可写（填 NAS 普通用户所在 gid，如 "1000"）：只改 workspace/inbox 属组 + setgid + umask 0002，不改进程 uid
+      PGID: ""
+      # 可选事件通知（健康检查失败 / 上传完成 / 新版客户端可用），留空 = 不通知
+      # Webhook 收 JSON {source,event,title,text,time}；Apprise API 收 {title,body,type}
+      NOTIFY_WEBHOOK_URL: ""
+      NOTIFY_APPRISE_URL: ""
+      NOTIFY_APPRISE_KEY: ""
+      NOTIFY_APPRISE_URLS: ""
+
     # ---- 持久化目录 ----
     # app 与 bootstrap 在镜像里
-    # 这里只挂需要保留的数据（相对路径）
+    # 这里只挂需要保留的数据（相对路径；默认 ./home 等，多实例时 .env 设 DATA_DIR=./instances/<名字>）
+    # 多实例（不同账号/独立数据）：.env 设 CONTAINER_NAME / DESKTOP_PUBLIC_PORT / UPLOAD_PUBLIC_PORT / DATA_DIR
+    #   并用 docker compose -p wb-<名字> 或在各自目录创建项目，避免项目名冲突
     volumes:
       # 登录态（~/.workbuddy），删了要重新扫码（务必备份；不要放 SMB 共享）
-      - ./home:/opt/wb/home
-      - ./logs:/opt/wb/logs
+      - ${DATA_DIR:-.}/home:/opt/wb/home
+      - ${DATA_DIR:-.}/logs:/opt/wb/logs
       # vnc-password.txt、upload-token.txt、KasmVNC 配置相关
-      - ./state:/opt/wb/state
+      - ${DATA_DIR:-.}/state:/opt/wb/state
       # 收件箱，可在 NAS 上设为 SMB 共享
-      - ./inbox:/opt/wb/inbox
+      - ${DATA_DIR:-.}/inbox:/opt/wb/inbox
       # 大容量工作空间：宿主可指向 NAS 共享目录
       # 客户端「选择工作空间」选 /opt/wb/workspace（默认工作空间已预置为它；家目录有「工作空间」快捷方式）
-      - ./workspace:/opt/wb/workspace
+      - ${DATA_DIR:-.}/workspace:/opt/wb/workspace
 
     # Chromium 需要共享内存；但 Electron/Chromium 都带 --disable-dev-shm-usage 走 /tmp，
     # 512m 对桌面会话足够；4G 内存的 NAS 可降到 256m（/dev/shm 计入容器内存上限）
@@ -193,7 +212,7 @@ services:
         - bash
         - /opt/wb/bootstrap/healthcheck.sh
       interval: 60s
-      timeout: 10s
+      timeout: 15s
       retries: 3
       start_period: 300s
 

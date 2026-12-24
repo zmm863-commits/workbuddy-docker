@@ -1,0 +1,35 @@
+# 可选叠加：Caddy 自动 HTTPS 反代（完整远程桌面/文件页远程访问用）
+# 注意：手机端日常用 WorkBuddy 官方远程助理即可；本文件只服务“在浏览器里打开完整桌面/文件页”。
+#
+# 用法：
+#   1) 在项目目录建 .env（与 docker-compose.yml 同目录）：
+#        WB_DOMAIN=nas.example.com
+#        ACME_EMAIL=you@example.com     # 可选，Let's Encrypt 通知
+#   2) 建议把主 compose 的 23880/23881 只绑 127.0.0.1（或删除），公网只暴露 80/443
+#   3) docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
+#   4) 打开 https://nas.example.com/（桌面）与 https://nas.example.com/inbox/（文件/状态/剪贴板）
+# 端口：80/443 需可被 Let's Encrypt 验证（域名解析到本机）；被占用请改左边后自行调整。
+# 反代目标：同 compose 网络内的 workbuddy-client:8444 / :6082（服务名固定）。
+services:
+  workbuddy-client:
+    environment:
+      DESKTOP_PUBLIC_URL: "https://${WB_DOMAIN:?请在 .env 设 WB_DOMAIN}/"
+      UPLOAD_PUBLIC_URL: "https://${WB_DOMAIN:?请在 .env 设 WB_DOMAIN}/inbox"
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - workbuddy-client
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      WB_DOMAIN: "${WB_DOMAIN:?请在 .env 设 WB_DOMAIN}"
+      ACME_EMAIL: "${ACME_EMAIL:-}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:

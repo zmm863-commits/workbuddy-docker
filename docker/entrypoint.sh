@@ -39,7 +39,7 @@ RESOLUTION="${RESOLUTION:-1920x1080}"            # 自适应模式的初始尺�
 FIXED_RESOLUTION="${FIXED_RESOLUTION:-}"        # 非空则固定该尺寸、不再跟随窗口（例：2560x1440）
 KASM_PORT="${KASM_PORT:-8444}"
 UPLOAD_PORT="${UPLOAD_PORT:-6082}"
-PERF_PROFILE="${PERF_PROFILE:-balanced}"     # lite | balanced | quality
+PERF_PROFILE="${PERF_PROFILE:-auto}"        # auto | lite | balanced | quality
 DESKTOP_PUBLIC_PORT="${DESKTOP_PUBLIC_PORT:-23880}"
 DESKTOP_PUBLIC_URL="${DESKTOP_PUBLIC_URL:-}"
 UPLOAD_PUBLIC_PORT="${UPLOAD_PUBLIC_PORT:-23881}"
@@ -66,6 +66,18 @@ die() { log "错误：$*"; exit 1; }
 mkdir -p "$APP_HOME"/{home,run,logs,state,inbox,workspace} "$TMPDIR" "$HOME/.workbuddy/app"
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 chmod 700 "$TMPDIR" 2>/dev/null || true
+
+# 共享目录组权限（给 NAS 共享文件夹的普通用户读写用；compose environment PGID: "1000"）：
+# 不改进程 uid（仍是 root），只用 setgid + g+rwX + umask 0002 让新建文件属组继承且组可写。
+if [ -n "${PGID:-}" ]; then
+  umask 0002
+  for d in "$APP_HOME/workspace" "$APP_HOME/inbox"; do
+    chgrp -R "$PGID" "$d" 2>/dev/null || true
+    chmod -R g+rwX "$d" 2>/dev/null || true
+    find "$d" -type d -exec chmod g+s {} + 2>/dev/null || true
+  done
+  log "共享目录组：gid=${PGID}（组可写 + setgid + umask 0002；新文件属组继承）"
+fi
 
 # ---------- 1) 预构建镜像自检 ----------
 for bin in kasmvncserver node curl; do
@@ -178,7 +190,8 @@ printf '%s\n' "$UPLOAD_TOKEN" > "$UPLOAD_TOKEN_FILE"
 chmod 600 "$UPLOAD_TOKEN_FILE" 2>/dev/null || true
 
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
-  INBOX="$APP_HOME/inbox" UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" \
+  INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$APP_HOME/meta/client.env" \
+    UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" \
     DESKTOP_PUBLIC_PORT="$DESKTOP_PUBLIC_PORT" DESKTOP_PUBLIC_URL="$DESKTOP_PUBLIC_URL" \
     nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
     > "$APP_HOME/logs/upload.log" 2>&1 &
@@ -295,6 +308,38 @@ if [ -f "$APP_HOME/bootstrap/kasmvnc.yaml" ]; then
       "$HOME/.vnc/kasmvnc.yaml"
   fi
 fi
+
+# PERF_PROFILE=auto：按容器可用 CPU/内存上限选档（内存优先读 cgroup 限额；手动值保持原样）
+resolve_perf_profile() {
+  local prof="$PERF_PROFILE" cores mem_bytes="" mem_mb=0 f
+  if [ "$prof" = "auto" ]; then
+    cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+    for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+      [ -r "$f" ] || continue
+      local v; v="$(cat "$f" 2>/dev/null || true)"
+      case "$v" in ''|max) v="" ;; *[!0-9]*) v="" ;; esac
+      [ -n "$v" ] || continue
+      if [ "$v" -gt 1099511627776 ]; then continue; fi
+      mem_bytes="$v"; break
+    done
+    if [ -z "$mem_bytes" ]; then
+      local mem_kb
+      mem_kb="$(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+      mem_bytes=$(( ${mem_kb:-0} * 1024 ))
+    fi
+    mem_mb=$(( ${mem_bytes:-0} / 1048576 ))
+    if { [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -le 4096 ]; } || [ "${cores:-2}" -le 2 ]; then
+      prof=lite
+    elif [ "${cores:-2}" -ge 8 ] && [ "$mem_mb" -ge 8192 ]; then
+      prof=quality
+    else
+      prof=balanced
+    fi
+    log "PERF_PROFILE=auto → ${prof}（CPU ${cores} 核，内存上限 ${mem_mb}MB）"
+  fi
+  PERF_PROFILE="$prof"
+}
+resolve_perf_profile
 
 # 性能档位：直接在生成好的 kasmvnc.yaml 上覆盖画质/帧率/线程（无需多份配置文件）
 apply_perf_profile() {
@@ -419,6 +464,13 @@ check_client_update() {
   [ "$ok" = 1 ] || return 0
   if [ -z "$cur" ] || [ "$latest" != "$cur" ]; then
     log "提示：官方客户端版本 ${latest}（镜像内 ${cur:-未知}）；升级请重建镜像：docker compose build --build-arg WB_CACHE_BUST=$(date +%s) && docker compose up -d"
+    if [ -f "$APP_HOME/bootstrap/notify.mjs" ] && { [ -n "${NOTIFY_WEBHOOK_URL:-}" ] || [ -n "${NOTIFY_APPRISE_URL:-}" ]; }; then
+      local nf="$APP_HOME/state/.notified-version"
+      if [ "$(cat "$nf" 2>/dev/null || true)" != "$latest" ]; then
+        printf '%s\n' "$latest" > "$nf" 2>/dev/null || true
+        node "$APP_HOME/bootstrap/notify.mjs" update "WorkBuddy 有新版本" "镜像内 ${cur:-未知}，官方最新 ${latest}；重建镜像即可升级（docker compose build --build-arg WB_CACHE_BUST=\$(date +%s) && docker compose up -d）" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 }
 ( check_client_update || true ) &

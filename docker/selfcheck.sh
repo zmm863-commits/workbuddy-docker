@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# 容器内一键自检（只读；不改配置）：docker exec workbuddy-client bash /opt/wb/bootstrap/selfcheck.sh
+# 或宿主机：scripts/selfcheck.sh
+APP_HOME="${APP_HOME:-/opt/wb}"
+export HOME="${HOME:-$APP_HOME/home}"
+ok=0; bad=0
+pass(){ echo "  [OK] $*"; ok=$((ok+1)); }
+fail(){ echo "  [!!] $*"; bad=$((bad+1)); }
+warn(){ echo "  [--] $*"; }
+
+echo "=== WorkBuddy 容器自检 $(date '+%F %T') ==="
+
+# 1) 客户端版本
+if [ -f "$APP_HOME/meta/client.env" ]; then
+  vers="$(sed -n 's/^CLIENT_VERSION=//p' "$APP_HOME/meta/client.env" | head -1)"
+  sha="$(sed -n 's/^CLIENT_SHA256=//p' "$APP_HOME/meta/client.env" | head -1)"
+  pass "客户端版本：${vers:-未知}（sha256 ${sha:0:12}…）"
+else
+  warn "没有 $APP_HOME/meta/client.env（旧镜像？）"
+fi
+
+# 2) 关键进程
+for p in Xvnc workbuddy fcitx5; do
+  found=0
+  for d in /proc/[0-9]*; do
+    [ -r "$d/comm" ] || continue
+    [ "$(cat "$d/comm" 2>/dev/null || true)" = "$p" ] || continue
+    st="$(awk '{print $3}' "$d/stat" 2>/dev/null || true)"
+    [ "$st" = "Z" ] && continue
+    found=1; break
+  done
+  if [ "$found" = "1" ]; then pass "进程 $p 在运行"; else fail "进程 $p 不在运行"; fi
+done
+
+# 3) 服务健康
+if curl -fsS --max-time 3 "http://127.0.0.1:${UPLOAD_PORT:-6082}/healthz" >/dev/null 2>&1; then
+  pass "文件/状态服务 /healthz 正常（端口 ${UPLOAD_PORT:-6082}）"
+else
+  fail "文件/状态服务不可用（127.0.0.1:${UPLOAD_PORT:-6082}/healthz）"
+fi
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${KASM_PORT:-8444}/" 2>/dev/null || true)"
+case "${code:-000}" in
+  200|401|302) pass "KasmVNC Web 可达（HTTP ${code}，端口 ${KASM_PORT:-8444}）" ;;
+  *) fail "KasmVNC Web 不可达（HTTP ${code:-000}）" ;;
+esac
+if bash "$APP_HOME/bootstrap/healthcheck.sh" >/dev/null 2>&1; then
+  pass "healthcheck.sh 通过"
+else
+  err="$(bash "$APP_HOME/bootstrap/healthcheck.sh" 2>&1 | tail -1 | tr '\n' ' ')"
+  fail "healthcheck.sh 失败：${err:-未知原因}"
+fi
+
+# 4) 凭据文件
+for f in "$APP_HOME/state/vnc-password.txt" "$APP_HOME/state/upload-token.txt"; do
+  if [ -s "$f" ]; then
+    pass "$(basename "$f") 存在（权限 $(stat -c %a "$f" 2>/dev/null || echo '?')、$(wc -c < "$f" | tr -d ' ') 字节）"
+  else
+    fail "$(basename "$f") 不存在或为空"
+  fi
+done
+
+# 5) 长卷（Skill / MCP / 命令）
+if [ -r "$HOME/.workbuddy/skills/longscroll/SKILL.md" ]; then pass "长卷 Skill 已安装可读"; else warn "长卷 Skill 未安装/不可读（$HOME/.workbuddy/skills/longscroll/SKILL.md）"; fi
+if [ -f "$HOME/.workbuddy/mcp.json" ]; then
+  if node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(j.mcpServers&&j.mcpServers.longscroll?0:1)' "$HOME/.workbuddy/mcp.json" 2>/dev/null; then
+    pass "长卷 MCP 已配置（~/.workbuddy/mcp.json 含 longscroll）"
+  else
+    warn "mcp.json 存在但未配置 longscroll（LONGSCROLL_MCP=off 或尚未生成）"
+  fi
+else
+  warn "没有 ~/.workbuddy/mcp.json（LONGSCROLL_MCP=off 或尚未生成）"
+fi
+if command -v longscroll >/dev/null 2>&1; then
+  lout="$(longscroll status 2>/dev/null | tr '\n' '；' || true)"
+  pass "长卷命令可用：${lout:0:140}"
+else
+  warn "longscroll 命令不可用"
+fi
+
+# 6) 数据目录与能力开关
+for d in "$APP_HOME/workspace" "$APP_HOME/inbox"; do
+  [ -d "$d" ] || fail "目录不存在：$d"
+done
+[ -s "$APP_HOME/state/vnc-password.txt" ] && [ -s "$APP_HOME/state/upload-token.txt" ] && true
+case "${CLIPBOARD_BRIDGE:-off}" in on|ON|1|true|yes) if command -v xclip >/dev/null 2>&1; then pass "剪贴板桥已启用（xclip 就绪）"; else fail "剪贴板桥已启用但缺少 xclip（需重建镜像）"; fi ;; *) warn "剪贴板桥未启用（CLIPBOARD_BRIDGE=off）" ;; esac
+[ -n "${PGID:-}" ] && pass "共享目录组：PGID=${PGID}" || true
+if [ -n "${NOTIFY_WEBHOOK_URL:-}" ] || [ -n "${NOTIFY_APPRISE_URL:-}" ]; then pass "事件通知已配置（webhook=$([ -n "${NOTIFY_WEBHOOK_URL:-}" ] && echo on || echo off) apprise=$([ -n "${NOTIFY_APPRISE_URL:-}" ] && echo on || echo off)）"; else warn "事件通知未配置（留空=不推送）"; fi
+
+# 7) 客户端更新
+if [ "${CHECK_CLIENT_UPDATE:-on}" != "off" ]; then
+  arch="x64"; case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; esac
+  latest="$(curl -fsS --max-time 4 "${UPDATE_API:-https://copilot.tencent.com/v2/update}?platform=workbuddy-linux-${arch}-deb" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1 || true)"
+  if [ -n "$latest" ]; then
+    if [ -n "${vers:-}" ] && [ "$latest" != "$vers" ]; then
+      warn "官方最新 $latest ≠ 镜像内 ${vers}（可重建镜像升级）"
+    else
+      pass "客户端已是最新（$latest）"
+    fi
+  else
+    warn "更新接口不可达（跳过版本检查）"
+  fi
+fi
+
+echo
+echo "访问方式（按 compose 的 DESKTOP_PUBLIC_PORT / UPLOAD_PUBLIC_PORT）："
+echo "  桌面   http://<NAS-IP>:${DESKTOP_PUBLIC_PORT:-23880}/   用户 ${VNC_USER:-root}，密码见 state/vnc-password.txt"
+case "${UPLOAD_PUBLIC_PORT:-23881}" in
+  none|off|0) echo "  文件页 未发布端口（文件可走 SMB 收件箱）" ;;
+  *) echo "  文件页 http://<NAS-IP>:${UPLOAD_PUBLIC_PORT:-23881}/?token=<state/upload-token.txt>（收件箱/工作空间/状态/剪贴板）" ;;
+esac
+echo
+echo "通过 ${ok} 项，失败 ${bad} 项"
+[ "$bad" = "0" ]

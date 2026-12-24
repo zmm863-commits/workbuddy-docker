@@ -1,0 +1,22 @@
+# Caddy 反代配置（v1.2.0+，可选 docker-compose.tls.yml 使用）
+# 环境变量由 compose 传入：WB_DOMAIN（必填，如 nas.example.com）、ACME_EMAIL（可选）
+# /inbox* → 去前缀转文件/状态服务(6082)；其余 → KasmVNC 桌面(8444，含 WebSocket)
+{
+	email {$ACME_EMAIL}
+}
+
+{$WB_DOMAIN} {
+	encode zstd gzip
+
+	handle_path /inbox* {
+		reverse_proxy workbuddy-client:6082 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy workbuddy-client:8444 {
+			flush_interval -1
+		}
+	}
+}
