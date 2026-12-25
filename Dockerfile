@@ -8,6 +8,9 @@
 #   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
 #   APT_MIRROR="http://mirrors.aliyun.com"  默认国内 Debian 镜像（http，无需先有 ca-certificates）；设空=官方 deb.debian.org
 #   TARGETARCH / TARGETPLATFORM  由 buildx/Compose 自动提供（amd64/arm64）
+#    注意：TARGETARCH 不能写默认值（ARG TARGETARCH=amd64）——否则多架构 buildx
+#    在 linux/arm64 分支仍会拿到 amd64，导致装错 KasmVNC 包；这里由 BuildKit 注入，
+#    非 BuildKit 环境才回退 dpkg --print-architecture。
 #   KASM_VERSION=1.5.2  KASM_URL=""      KasmVNC 官方包版本；KASM_URL 可覆盖为镜像/本地地址
 #   KASM_SHA256=""                    可选：覆盖内置的 KasmVNC 包 sha256 校验值
 #   KASM_GH_MIRRORS="…"               GitHub 代理前缀（逗号分隔；默认先代理、后直连官方）；留空只直连官方
@@ -29,7 +32,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     BROWSER=/usr/local/bin/wb-chromium
 
 # 通用构建参数（compose build.args 传入；docker build 用 --build-arg）
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG APT_MIRROR="http://mirrors.aliyun.com"
 ARG KASM_VERSION=1.5.2
 ARG KASM_URL=""
@@ -61,10 +64,10 @@ RUN set -e; \
 # ---- 2) KasmVNC（远程桌面；按架构选包；本地缓存优先 + sha256 校验 + GitHub 代理回退）----
 COPY docker/kasmvnc-cache/ /tmp/kasmvnc-cache/
 RUN set -e; \
-    case "${TARGETARCH}" in \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       amd64) KASM_ARCH=amd64; SHA_DEFAULT=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993 ;; \
       arm64) KASM_ARCH=arm64; SHA_DEFAULT=b847429cbcf95736fdd5c3be682eea38cae4d689f012eec9c2d5f221b175d1c2 ;; \
-      *) echo "不支持的架构：${TARGETARCH}（只认 amd64/arm64）"; exit 1 ;; \
+      *) echo "不支持的架构：${TARGETARCH:-$(dpkg --print-architecture)}（只认 amd64/arm64）"; exit 1 ;; \
     esac; \
     EXPECT="${KASM_SHA256:-$SHA_DEFAULT}"; \
     OFFICIAL="https://github.com/kasmtech/KasmVNC/releases/download/v${KASM_VERSION}/kasmvncserver_debian_bookworm_${KASM_VERSION}_${KASM_ARCH}.deb"; \
@@ -113,7 +116,7 @@ COPY docker/check-deps.mjs /tmp/check-deps.mjs
 RUN set -e; \
     echo "WB_CACHE_BUST=${WB_CACHE_BUST:-}"; \
     case "${DEB_PLATFORM:-}" in \
-      ""|auto) case "${TARGETARCH}" in amd64) P=x64 ;; arm64) P=arm64 ;; *) echo "不支持的架构：${TARGETARCH}"; exit 1 ;; esac ;; \
+      ""|auto) case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) P=x64 ;; arm64) P=arm64 ;; *) echo "不支持的架构：${TARGETARCH:-$(dpkg --print-architecture)}"; exit 1 ;; esac ;; \
       x64|arm64) P="$DEB_PLATFORM" ;; \
       *) echo "DEB_PLATFORM 只能是空 / auto / x64 / arm64（收到：${DEB_PLATFORM}）"; exit 1 ;; \
     esac; \
