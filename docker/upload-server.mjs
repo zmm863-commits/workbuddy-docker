@@ -10,9 +10,10 @@
  *   - 可选剪贴板桥（CLIPBOARD_BRIDGE=on，需要镜像内 xclip；DISPLAY 默认 :1）
  *   - 可选事件通知（NOTIFY_WEBHOOK_URL / NOTIFY_APPRISE_URL，经 notify.mjs）
  *
- * 用法：INBOX=/opt/wb/inbox WORKSPACE=/opt/wb/workspace UPLOAD_PORT=6082 UPLOAD_TOKEN=... node upload-server.mjs
- * 访问控制：除 / 与 /healthz 外全部要求 token（?token= 或 X-WB-Token）；
- *           写操作还要求 X-WB-Upload: 1 + 同源（Origin/Sec-Fetch-Site）。
+ * 用法：INBOX=/opt/wb/inbox WORKSPACE=/opt/wb/workspace UPLOAD_PORT=6082 UPLOAD_AUTH=off node upload-server.mjs
+ * 访问控制：UPLOAD_AUTH=on 时除 / 与 /healthz 外全部要求 token（?token= 或 X-WB-Token）；
+ *           UPLOAD_AUTH=off（默认）时不要求 token，页面/按钮都不带 token，仅适合可信内网；
+ *           写操作始终要求 X-WB-Upload: 1 + 同源（Origin/Sec-Fetch-Site）。
  * 上传：流式 multipart，不把整个请求体放进内存；失败/超限清理临时文件。
  */
 
@@ -38,6 +39,7 @@ const INBOX_KEEP_MS = INBOX_KEEP_DAYS > 0 ? INBOX_KEEP_DAYS * 24 * 3600 * 1000 :
 const DESKTOP_PUBLIC_PORT = String(process.env.DESKTOP_PUBLIC_PORT || '23880');
 const DESKTOP_PUBLIC_URL = process.env.DESKTOP_PUBLIC_URL || '';
 const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN || '';
+const UPLOAD_AUTH_REQUIRED = !/^(off|0|false|no|none)$/i.test(String(process.env.UPLOAD_AUTH ?? 'off').trim() || 'off');
 const UPLOAD_TIMEOUT_MS = Number(process.env.UPLOAD_TIMEOUT_MS || 30 * 60 * 1000);
 const UPLOAD_MAX_CONCURRENT = Math.max(1, Number(process.env.UPLOAD_MAX_CONCURRENT || 3));
 const CLIPBOARD_BRIDGE = /^(1|on|true|yes)$/i.test(process.env.CLIPBOARD_BRIDGE || '');
@@ -50,7 +52,8 @@ const AUTO_SIGNIN_LAST = path.join(process.env.AUTO_SIGNIN_STATE_DIR || path.joi
 const UPDATE_API = process.env.UPDATE_API || 'https://copilot.tencent.com/v2/update';
 const FIELD_MAX = 64 * 1024;
 const JSON_BODY_MAX = 1024 * 1024;
-if (!UPLOAD_TOKEN) { console.error('缺少 UPLOAD_TOKEN 环境变量（entrypoint 会自动传入）；拒绝启动'); process.exit(1); }
+if (UPLOAD_AUTH_REQUIRED && !UPLOAD_TOKEN) { console.error('UPLOAD_AUTH=on 但缺少 UPLOAD_TOKEN 环境变量（entrypoint 会自动传入）；拒绝启动'); process.exit(1); }
+if (!UPLOAD_AUTH_REQUIRED) console.warn('[upload] 警告：UPLOAD_AUTH=off，上传页/文件/状态 API 不要求 token；仅限可信内网');
 
 fs.mkdirSync(INBOX, { recursive: true });
 fs.mkdirSync(WORKSPACE, { recursive: true });
@@ -79,11 +82,12 @@ function sanitizeName(filename) {
 }
 
 function tokenOk(v) {
-  if (!v) return false;
+  if (!v || !UPLOAD_TOKEN) return false;
   const a = Buffer.from(String(v)), b = Buffer.from(UPLOAD_TOKEN);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function authed(req, url) {
+  if (!UPLOAD_AUTH_REQUIRED) return true;
   return tokenOk(req.headers['x-wb-token']) || tokenOk(url.searchParams.get('token'));
 }
 function sameOrigin(req) {
@@ -374,13 +378,13 @@ const PAGE = `<!doctype html>
 <body>
 <header>
   <h1>WorkBuddy 文件与状态</h1>
-  <p class="sub">收件箱 <code>${INBOX}</code> · 工作空间 <code>${WORKSPACE}</code>（隐藏 dotfiles/软链）。均需 token；从桌面右下角「📎 传文件」按钮进入会自动带上。</p>
+  <p class="sub">收件箱 <code>${INBOX}</code> · 工作空间 <code>${WORKSPACE}</code>（隐藏 dotfiles/软链）。${UPLOAD_AUTH_REQUIRED ? '均需 token；从桌面右下角「📎 传文件」按钮进入会自动带上。' : '当前未启用 token 鉴权（UPLOAD_AUTH=off，仅限可信内网）。'}</p>
   <nav class="tabs">
     <button data-tab="inbox" class="active">收件箱</button>
     <button data-tab="workspace">工作空间</button>
     <button data-tab="status">状态</button>
     <button data-tab="clip">剪贴板</button>
-    <a id="toDesktop" href="#">去 WorkBuddy 桌面</a>
+    <a id="toDesktop" href="#" target="_blank" rel="noopener">去 WorkBuddy 桌面</a>
   </nav>
 </header>
 <main>
@@ -415,10 +419,11 @@ const PAGE = `<!doctype html>
   function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
   function note(id, text){ var e=$(id); if(e) e.textContent=text||''; }
   var TOKEN = new URLSearchParams(location.search).get('token') || '';
+  var AUTH_REQUIRED = ${UPLOAD_AUTH_REQUIRED ? 'true' : 'false'};
   var H = {'X-WB-Token': TOKEN};
   var HU = {'X-WB-Token': TOKEN, 'X-WB-Upload': '1'};
   var DESKTOP_URL = '${DESKTOP_PUBLIC_URL}'.replace(/\\/+$/, '') || ((location.protocol === 'https:' ? 'https:' : 'http:') + '//' + location.hostname + ':${DESKTOP_PUBLIC_PORT}/');
-  function api(p){ return p + (p.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN); }
+  function api(p){ return AUTH_REQUIRED ? (p + (p.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN)) : p; }
   async function jreq(p, opts){
     var r, j;
     try { r = await fetch(api(p), opts); } catch(e) { throw new Error('网络错误：' + e.message); }
@@ -432,9 +437,11 @@ const PAGE = `<!doctype html>
     if(!files.length) return;
     var fd = new FormData();
     for(var i=0;i<files.length;i++) fd.append('files', files[i], files[i].name);
-    var q = 'token=' + encodeURIComponent(TOKEN) + (extra ? '&' + extra : '');
+    var q = [];
+    if (AUTH_REQUIRED) q.push('token=' + encodeURIComponent(TOKEN));
+    if (extra) q.push(extra);
     var xhr = new XMLHttpRequest();
-    xhr.open('POST', route + '?' + q);
+    xhr.open('POST', route + (q.length ? '?' + q.join('&') : ''));
     xhr.setRequestHeader('X-WB-Token', TOKEN);
     xhr.setRequestHeader('X-WB-Upload', '1');
     progEl.hidden = false; progEl.firstElementChild.style.width = '0%';
@@ -472,12 +479,12 @@ const PAGE = `<!doctype html>
       };
     })(tabs[ti]);
   }
-  $('toDesktop').onclick = function(e){ e.preventDefault(); window.open(DESKTOP_URL, '_blank'); };
+  $('toDesktop').href = DESKTOP_URL;
 
   // ---- inbox ----
   function loadInbox(){
     var list = $('inbox-list'); list.textContent = ''; note('inbox-msg', '');
-    if(!TOKEN){ list.appendChild(el('li','', '缺少 token：请从桌面右下角「📎 传文件」按钮进入（token 在容器 state/upload-token.txt）')); return; }
+    if(AUTH_REQUIRED && !TOKEN){ list.appendChild(el('li','', '缺少 token：请从桌面右下角「📎 传文件」按钮进入（token 在容器 state/upload-token.txt）')); return; }
     jget('files').then(function(j){
       $('inbox-quota').textContent = '已用 ' + j.total_h + (j.quota > 0 ? ' / ' + j.quota_h : '（未设 INBOX_MAX_MB 配额）') + (j.keep_days > 0 ? ' · 自动清理 ' + j.keep_days + ' 天前的文件' : '');
       if(!j.files.length){ list.appendChild(el('li','', '还没有文件')); return; }
@@ -508,7 +515,7 @@ const PAGE = `<!doctype html>
   function wsJoin(name){ return (wsPath ? wsPath + '/' : '') + name; }
   function loadWs(){
     var list = $('ws-list'); list.textContent = ''; note('ws-msg', '');
-    if(!TOKEN){ list.appendChild(el('li','', '缺少 token：请从桌面「📎 传文件」按钮进入')); return; }
+    if(AUTH_REQUIRED && !TOKEN){ list.appendChild(el('li','', '缺少 token：请从桌面「📎 传文件」按钮进入')); return; }
     jget('ws/list?path=' + encodeURIComponent(wsPath)).then(function(j){
       wsPath = j.path || '';
       $('ws-path').textContent = '/' + wsPath + (wsPath ? '/' : '');
@@ -860,5 +867,5 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = UPLOAD_TIMEOUT_MS;
 server.headersTimeout = Math.min(60_000, UPLOAD_TIMEOUT_MS);
 server.listen(PORT, HOST, () => {
-  log(`文件与状态服务已启动：http://${HOST}:${PORT}/  inbox=${INBOX} workspace=${WORKSPACE}（需 token；并发 ${UPLOAD_MAX_CONCURRENT}）`);
+  log(`文件与状态服务已启动：http://${HOST}:${PORT}/  inbox=${INBOX} workspace=${WORKSPACE}（${UPLOAD_AUTH_REQUIRED ? '需 token' : 'UPLOAD_AUTH=off，无需 token'}；并发 ${UPLOAD_MAX_CONCURRENT}）`);
 });

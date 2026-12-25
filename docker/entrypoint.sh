@@ -25,7 +25,9 @@
 #   DESKTOP_PUBLIC_URL  可选：桌面完整 URL（反代后如 https://nas.example.com/），上传页「去桌面」用它
 #   UPLOAD_PUBLIC_PORT  浏览器访问的上传页端口，默认 23881；设 none 则不注入按钮、不打提示
 #   UPLOAD_PUBLIC_URL   可选：上传页完整 URL（反代路径前缀），注入按钮「传文件」用它
-#   UPLOAD_TOKEN        上传页 token；留空则复用/首次生成 state/upload-token.txt
+#   UPLOAD_AUTH         上传页鉴权，默认 off：不要求 token、按钮不带 token（仅限可信内网；任何能访问上传端口的人可读写文件）
+#                       设 on 启用 token 鉴权（桌面按钮自动带；公网/反代建议 on）
+#   UPLOAD_TOKEN        上传页 token（仅 UPLOAD_AUTH=on 时使用）；留空则复用/首次生成 state/upload-token.txt
 #   LONGSCROLL_MCP      默认 on：把长卷 MCP 合并写入 ~/.workbuddy/mcp.json；off 关闭
 #   CHECK_CLIENT_UPDATE 默认 on：启动后台查官方更新接口，有新版本仅日志提示（不自动下载）
 #   UPDATE_API          官方更新接口，默认 copilot.tencent.com（失败回退 www.workbuddy.cn）
@@ -54,6 +56,11 @@ VNC_USER="${VNC_USER:-root}"              # 登录用户名（Basic 认证），
 VNC_PASSWORD="${VNC_PASSWORD:-}"
 VNC_PASSWORD_FILE="${VNC_PASSWORD_FILE:-}"
 UPLOAD_TOKEN="${UPLOAD_TOKEN:-}"
+UPLOAD_AUTH="${UPLOAD_AUTH:-off}"
+case "$UPLOAD_AUTH" in
+  off|OFF|0|false|FALSE|no|NO|none|NONE) UPLOAD_AUTH_ENABLED=0; UPLOAD_AUTH="off" ;;
+  *) UPLOAD_AUTH_ENABLED=1; UPLOAD_AUTH="on" ;;
+esac
 LONGSCROLL_MCP="${LONGSCROLL_MCP:-on}"
 CHECK_CLIENT_UPDATE="${CHECK_CLIENT_UPDATE:-on}"
 
@@ -223,33 +230,40 @@ if [ "$LONGSCROLL_MCP" != "off" ] && [ -f "$APP_HOME/bootstrap/longscroll/script
   esac
 fi
 
-# ---------- 4) 收件箱上传服务（token 鉴权；流式落盘） ----------
+# ---------- 4) 收件箱上传服务（token 鉴权可选；流式落盘） ----------
 UPLOAD_TOKEN_FILE="$APP_HOME/state/upload-token.txt"
-if [ -z "$UPLOAD_TOKEN" ] && [ -s "$UPLOAD_TOKEN_FILE" ]; then
-  UPLOAD_TOKEN="$(cat "$UPLOAD_TOKEN_FILE")"
-fi
-if [ -z "$UPLOAD_TOKEN" ]; then
-  if command -v openssl >/dev/null 2>&1; then
-    UPLOAD_TOKEN="$(openssl rand -hex 12)"
-  else
-    UPLOAD_TOKEN="$(head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24)"
+if [ "$UPLOAD_AUTH_ENABLED" = 1 ]; then
+  if [ -z "$UPLOAD_TOKEN" ] && [ -s "$UPLOAD_TOKEN_FILE" ]; then
+    UPLOAD_TOKEN="$(cat "$UPLOAD_TOKEN_FILE")"
   fi
-  log "已生成上传页 token（写入 state/upload-token.txt，不打印）"
+  if [ -z "$UPLOAD_TOKEN" ]; then
+    if command -v openssl >/dev/null 2>&1; then
+      UPLOAD_TOKEN="$(openssl rand -hex 12)"
+    else
+      UPLOAD_TOKEN="$(head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24)"
+    fi
+    log "已生成上传页 token（写入 state/upload-token.txt，不打印）"
+  fi
+  printf '%s\n' "$UPLOAD_TOKEN" > "$UPLOAD_TOKEN_FILE"
+  chmod 600 "$UPLOAD_TOKEN_FILE" 2>/dev/null || true
+else
+  UPLOAD_TOKEN=""
+  log "警告：上传页 token 鉴权已关闭（UPLOAD_AUTH=off）；仅限可信内网，任何能访问端口 ${UPLOAD_PUBLIC_PORT} 的设备都可查看/上传/删除文件"
 fi
-printf '%s\n' "$UPLOAD_TOKEN" > "$UPLOAD_TOKEN_FILE"
-chmod 600 "$UPLOAD_TOKEN_FILE" 2>/dev/null || true
 
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
   APP_HOME="$APP_HOME" INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$WORKBUDDY_META_FILE" \
     WORKBUDDY_APP_SOURCE="$WORKBUDDY_APP_SOURCE" WORKBUDDY_IMAGE_VERSION="$IMAGE_VERSION" \
-    UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" \
+    UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" UPLOAD_AUTH="$UPLOAD_AUTH" \
     DESKTOP_PUBLIC_PORT="$DESKTOP_PUBLIC_PORT" DESKTOP_PUBLIC_URL="$DESKTOP_PUBLIC_URL" \
     nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
     > "$APP_HOME/logs/upload.log" 2>&1 &
   if [ "${UPLOAD_UI_DISABLED:-0}" = "1" ]; then
     log "收件箱（未发布上传端口）：$APP_HOME/inbox（文件请走 SMB 共享）"
-  else
+  elif [ "$UPLOAD_AUTH_ENABLED" = 1 ]; then
     log "收件箱：http://<主机IP>:${UPLOAD_PUBLIC_PORT}/?token=<state/upload-token.txt>  →  $APP_HOME/inbox"
+  else
+    log "收件箱：http://<主机IP>:${UPLOAD_PUBLIC_PORT}/  →  $APP_HOME/inbox（UPLOAD_AUTH=off，无需 token）"
   fi
 fi
 
@@ -264,12 +278,19 @@ inject_upload_button() {
     log "未找到 KasmVNC 前端目录，跳过按钮注入"
     return 0
   fi
+  local auth_js="0" token_js=""
+  if [ "$UPLOAD_AUTH_ENABLED" = 1 ]; then
+    auth_js="1"
+    token_js="$UPLOAD_TOKEN"
+  fi
   cat > "$www/wb-tools.js" <<JS
 (function () {
   if (window.__wbToolsLoaded) return;
   window.__wbToolsLoaded = true;
   var base = '${UPLOAD_PUBLIC_URL}'.replace(/\/+\$/, '') || (location.protocol + '//' + location.hostname + ':${UPLOAD_PUBLIC_PORT}');
-  var url = base + '/?token=${UPLOAD_TOKEN}';
+  var AUTH_REQUIRED = ${auth_js};
+  var TOKEN = '${token_js}';
+  var url = base + (AUTH_REQUIRED && TOKEN ? '/?token=' + encodeURIComponent(TOKEN) : '/');
   function add() {
     if (document.getElementById('wb-upload-btn')) return;
     var a = document.createElement('a');
@@ -547,10 +568,16 @@ else
 fi
 if [ "${UPLOAD_UI_DISABLED:-0}" = "1" ]; then
   log "传文件：上传页未发布端口，请用 SMB 共享写入 $APP_HOME/inbox"
-else
+elif [ "$UPLOAD_AUTH_ENABLED" = 1 ]; then
   log "传文件：桌面右下角「📎 传文件」按钮（自动带 token），或开 http://<主机IP>:${UPLOAD_PUBLIC_PORT}/?token=<state/upload-token.txt>"
+else
+  log "传文件：桌面右下角「📎 传文件」按钮，或开 http://<主机IP>:${UPLOAD_PUBLIC_PORT}/（UPLOAD_AUTH=off，无需 token）"
 fi
-log "数据目录：收件箱 $APP_HOME/inbox ｜ 工作空间 $APP_HOME/workspace ｜ 密码文件 state/vnc-password.txt ｜ 上传 token state/upload-token.txt"
+if [ "$UPLOAD_AUTH_ENABLED" = 1 ]; then
+  log "数据目录：收件箱 $APP_HOME/inbox ｜ 工作空间 $APP_HOME/workspace ｜ 密码文件 state/vnc-password.txt ｜ 上传 token state/upload-token.txt"
+else
+  log "数据目录：收件箱 $APP_HOME/inbox ｜ 工作空间 $APP_HOME/workspace ｜ 密码文件 state/vnc-password.txt ｜ 上传页鉴权 off"
+fi
 log "输入中文：Ctrl+Space 切换"
 
 # 客户端版本提示（后台，仅日志）：官方接口有新版本时提示重建镜像，不自动下载/替换

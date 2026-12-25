@@ -148,7 +148,10 @@ services:
       # 可选：从文件读密码（填容器内路径，如挂载的 compose secrets）；填了优先于 VNC_PASSWORD
       VNC_PASSWORD_FILE: ""
 
-      # 上传页 token：留空 = 用 state/upload-token.txt；文件也不存在则首次启动随机生成并写入
+      # 上传页鉴权：off = 不要求 token、按钮不带 token（默认；仅适合可信内网，任何能访问上传端口的人可读/写/删文件）
+      #            on = 要求 token（桌面按钮自动带；暴露到不可信网络或反代时建议 on）
+      UPLOAD_AUTH: "off"
+      # 上传页 token（仅 UPLOAD_AUTH=on 时使用）：留空 = 用 state/upload-token.txt；文件也不存在则首次启动随机生成并写入
       UPLOAD_TOKEN: ""
 
       # Node 堆上限：与 3g 内存限制匹配，避免 V8 把整机拖进 swap（大工作区可调大）

@@ -63,14 +63,24 @@ else
   fail "healthcheck.sh 失败：${err:-未知原因}"
 fi
 
-# 4) 凭据文件
-for f in "$APP_HOME/state/vnc-password.txt" "$APP_HOME/state/upload-token.txt"; do
-  if [ -s "$f" ]; then
-    pass "$(basename "$f") 存在（权限 $(stat -c %a "$f" 2>/dev/null || echo '?')、$(wc -c < "$f" | tr -d ' ') 字节）"
-  else
-    fail "$(basename "$f") 不存在或为空"
-  fi
-done
+# 4) 凭据文件 / 上传页鉴权
+if [ -s "$APP_HOME/state/vnc-password.txt" ]; then
+  pass "vnc-password.txt 存在（权限 $(stat -c %a "$APP_HOME/state/vnc-password.txt" 2>/dev/null || echo '?')、$(wc -c < "$APP_HOME/state/vnc-password.txt" | tr -d ' ') 字节）"
+else
+  fail "vnc-password.txt 不存在或为空"
+fi
+case "${UPLOAD_AUTH:-off}" in
+  off|OFF|0|false|FALSE|no|NO|none|NONE)
+    pass "UPLOAD_AUTH=off：上传页未启用 token 鉴权（仅限可信内网）"
+    ;;
+  *)
+    if [ -s "$APP_HOME/state/upload-token.txt" ]; then
+      pass "upload-token.txt 存在（UPLOAD_AUTH=on；权限 $(stat -c %a "$APP_HOME/state/upload-token.txt" 2>/dev/null || echo '?')）"
+    else
+      fail "UPLOAD_AUTH=on 但 upload-token.txt 不存在或为空"
+    fi
+    ;;
+esac
 
 # 5) 长卷（Skill / MCP / 命令）
 if [ -r "$HOME/.workbuddy/skills/longscroll/SKILL.md" ]; then pass "长卷 Skill 已安装可读"; else warn "长卷 Skill 未安装/不可读（$HOME/.workbuddy/skills/longscroll/SKILL.md）"; fi
@@ -94,7 +104,6 @@ fi
 for d in "$APP_HOME/workspace" "$APP_HOME/inbox"; do
   [ -d "$d" ] || fail "目录不存在：$d"
 done
-[ -s "$APP_HOME/state/vnc-password.txt" ] && [ -s "$APP_HOME/state/upload-token.txt" ] && true
 case "${CLIPBOARD_BRIDGE:-off}" in on|ON|1|true|yes) if command -v xclip >/dev/null 2>&1; then pass "剪贴板桥已启用（xclip 就绪）"; else fail "剪贴板桥已启用但缺少 xclip（需重建镜像）"; fi ;; *) warn "剪贴板桥未启用（CLIPBOARD_BRIDGE=off）" ;; esac
 [ -n "${PGID:-}" ] && pass "共享目录组：PGID=${PGID}" || true
 if [ -n "${NOTIFY_WEBHOOK_URL:-}" ] || [ -n "${NOTIFY_APPRISE_URL:-}" ]; then pass "事件通知已配置（webhook=$([ -n "${NOTIFY_WEBHOOK_URL:-}" ] && echo on || echo off) apprise=$([ -n "${NOTIFY_APPRISE_URL:-}" ] && echo on || echo off)）"; else warn "事件通知未配置（留空=不推送）"; fi
@@ -148,7 +157,12 @@ echo "访问方式（按 compose 的 DESKTOP_PUBLIC_PORT / UPLOAD_PUBLIC_PORT）
 echo "  桌面   http://<NAS-IP>:${DESKTOP_PUBLIC_PORT:-23880}/   用户 ${VNC_USER:-root}，密码见 state/vnc-password.txt"
 case "${UPLOAD_PUBLIC_PORT:-23881}" in
   none|off|0) echo "  文件页 未发布端口（文件可走 SMB 收件箱）" ;;
-  *) echo "  文件页 http://<NAS-IP>:${UPLOAD_PUBLIC_PORT:-23881}/?token=<state/upload-token.txt>（收件箱/工作空间/状态/剪贴板）" ;;
+  *)
+    case "${UPLOAD_AUTH:-off}" in
+      off|OFF|0|false|FALSE|no|NO|none|NONE) echo "  文件页 http://<NAS-IP>:${UPLOAD_PUBLIC_PORT:-23881}/（UPLOAD_AUTH=off，无需 token）" ;;
+      *) echo "  文件页 http://<NAS-IP>:${UPLOAD_PUBLIC_PORT:-23881}/?token=<state/upload-token.txt>（收件箱/工作空间/状态/剪贴板）" ;;
+    esac
+    ;;
 esac
 echo
 echo "通过 ${ok} 项，失败 ${bad} 项"
