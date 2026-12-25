@@ -47,6 +47,16 @@ bash install.sh --password '你的密码'
 
 首次构建 10~15 分钟（装依赖约 600MB + 下载客户端约 400~430MB），构建完容器自动启动。没有构建条件时也可在别的机器 `bash scripts/build-image.sh` 预构建后导入镜像 tar。
 
+**预构建镜像（可选）**：仓库带一个手动 GitHub Actions 工作流 `.github/workflows/prebuilt-image.yml`（Actions →「Prebuilt image (GHCR)」→ Run workflow，输入版本号），构建 `linux/amd64 + linux/arm64` 多架构镜像并推到 `ghcr.io/zmm863-commits/workbuddy-client:<版本>`。能访问 `ghcr.io` 的 NAS/机器可直接拉取，例如 v1.3.0：
+
+```bash
+docker pull ghcr.io/zmm863-commits/workbuddy-client:1.3.0
+docker tag ghcr.io/zmm863-commits/workbuddy-client:1.3.0 workbuddy-client:1.3.0
+# 之后按上面步骤创建项目（compose 的 image 已是 workbuddy-client:1.3.0，本地已有镜像会直接复用）
+```
+
+访问不了 GHCR 时，仍可在别的机器 `bash scripts/build-image.sh` 生成可导入的 tar，或在 NAS 上直接构建。工作流在 GitHub 官方 runner 上构建：基础镜像走 Docker Hub、apt 走官方 Debian 源、KasmVNC 走 GitHub 直连，WorkBuddy 客户端仍从腾讯官方更新接口取最新版并校验 sha256，不依赖国内镜像源。
+
 > **构建卡在 `load metadata … debian:bookworm-slim` / `dial tcp … i/o timeout`？** 这是拉不到 Docker Hub，不是 compose 的问题：
 > ① 新版默认已走国内镜像源 `docker.m.daocloud.io/library/debian:bookworm-slim`；若你网络连它也超时，换 `docker.1ms.run/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim` / `hub.rat.dev/library/debian:bookworm-slim`（可用性以实测为准），或给 NAS Docker 配镜像加速；② 或他机 `docker pull debian:bookworm-slim && docker save -o debian-bookworm-slim.tar debian:bookworm-slim` → NAS「镜像 → 导入」后重建。后续若卡在 KasmVNC 下载：新版会自动换 GitHub 代理（仍校验 sha256），也可把 deb 放进 `bootstrap/kasmvnc-cache/` 离线构建。完整步骤见 [部署说明 §3.6](deploy/部署说明.md)。
 
@@ -175,7 +185,7 @@ bash scripts/upgrade-client.sh --rollback
 说明：
 
 - **热升级**需要 compose 带 `app` 卷挂载（v1.3.0 默认已带：`${DATA_DIR:-.}/app:/opt/wb/app-overlay`）。overlay 存在时，入口会优先使用**版本严格高于镜像内置**的客户端；重建镜像到同版本或更新版本后自动改用镜像内置版本。`app/` 不随备份打包，体积约 1~2GB/版本，最多保留 2 份。
-- **重建镜像**失败不影响旧镜像/当前容器；成功后自动 `docker compose up -d --force-recreate` 并等待 workbuddy 进程就绪，再比对官方最新版本。没有构建环境时仍可用 `bash scripts/build-image.sh` 在别处构建并导入镜像 tar（升级时记得带新的 `WB_CACHE_BUST`）。
+- **重建镜像**失败不影响旧镜像/当前容器；成功后自动 `docker compose up -d --force-recreate` 并等待 workbuddy 进程就绪，再比对官方最新版本。没有构建环境时可用 GHCR 预构建镜像（`ghcr.io/zmm863-commits/workbuddy-client:<版本>`，拉取后 tag 成 compose 的镜像名），或在别处 `bash scripts/build-image.sh` 构建并导入镜像 tar（升级时记得带新的 `WB_CACHE_BUST`）。
 - 启动日志会打印当前客户端版本与来源（镜像内 `/opt/wb/meta/client.env` 或热升级目录）；`/status` 的 `client.appSource`/`client.imageVersion` 与 `selfcheck.sh` 也会显示来源。应用内点「更新」不会生效，请不要依赖。
 - 多实例用 `CONTAINER=<容器名> bash scripts/upgrade-client.sh ...`；`--rebuild` 需在含 `docker-compose.yml` 的部署项目目录运行。
 
@@ -196,6 +206,7 @@ scripts/restore.sh      # 校验/解密/停容器/恢复/拉起（--dry-run 只�
 scripts/doctor.sh       # 构建/网络体检（BASE_IMAGE、apt、KasmVNC、更新接口、端口、磁盘）
 scripts/selfcheck.sh    # 宿主入口：docker exec 容器内自检
 scripts/upgrade-client.sh # 客户端升级：--check / --hot / --rebuild / --rollback
+.github/workflows/prebuilt-image.yml # 手动预构建多架构镜像（GHCR，amd64+arm64）
 scripts/cli.sh          # 实验性：内置 CodeBuddy CLI 无头入口（默认不启用，先真机验证）
 scripts/auto-signin.sh  # 可选自动签到：docker exec 手动查询/绑定/执行（AUTO_SIGNIN=off 时也能用）
 docker/auto-signin/     # 可选签到组件：上游 signin.py（MIT，UPSTREAM.md 固定提交）+ 本项目 scheduler.mjs / run.sh
