@@ -17,7 +17,12 @@ exec docker exec -i \
   -e CODEBUDDY_CONFIG_DIR=/opt/wb/home/.workbuddy \
   -e CODEBUDDY_FORCE_LITE_WB_BUNDLE=1 \
   "$NAME" bash -c '
-    cd /opt/wb/app/resources/app.asar.unpacked/cli || { echo "找不到内置 CLI 目录（客户端版本可能变了）" >&2; exit 127; }
+    APP_DIR=/opt/wb/app
+    if [ -f /opt/wb/state/app-current.env ]; then
+      _d="$(sed -n "s/^WORKBUDDY_APP_DIR=//p" /opt/wb/state/app-current.env | head -1 | tr -d "\047\"")"
+      [ -n "$_d" ] && [ -d "$_d" ] && APP_DIR="$_d"
+    fi
+    cd "$APP_DIR/resources/app.asar.unpacked/cli" || { echo "找不到内置 CLI 目录（客户端版本可能变了）" >&2; exit 127; }
     [ -f bin/codebuddy ] || { echo "找不到 bin/codebuddy（当前客户端未内置 CLI？）" >&2; exit 127; }
     exec node bin/codebuddy "$@"
   ' _ "$@"

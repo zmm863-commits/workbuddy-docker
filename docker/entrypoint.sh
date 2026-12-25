@@ -3,7 +3,7 @@
 # WorkBuddy 官方 Linux 客户端 · 容器入口
 #
 # 镜像构建时已装好：依赖、KasmVNC、官方客户端、浏览器包装、桌面项
-# 每次启动：清残留 X 锁 → 预置技能/默认工作空间/长卷 MCP → 上传服务（带 token）
+# 每次启动：选择客户端（热升级 overlay 优先于镜像内置）→ 预置技能/默认工作空间/长卷 MCP → 上传服务（带 token）
 #           → 密码（持久化，不打印）→ DBus + fcitx5 → KasmVNC 桌面 → 守护 Xvnc 存活
 #           收到 SIGTERM 时优雅关闭会话并清锁（避免下次启动卡住）
 #
@@ -28,7 +28,7 @@
 #   LONGSCROLL_MCP      默认 on：把长卷 MCP 合并写入 ~/.workbuddy/mcp.json；off 关闭
 #   CHECK_CLIENT_UPDATE 默认 on：启动后台查官方更新接口，有新版本仅日志提示（不自动下载）
 #   UPDATE_API          官方更新接口，默认 copilot.tencent.com（失败回退 www.workbuddy.cn）
-#   APP_READONLY=on     尝试把客户端目录设为只读（root 下权限位不限制写入，仅作提示；升级请重建镜像）
+#   APP_READONLY=on     尝试把镜像内客户端目录设为只读（root 下权限位不限制写入，仅作提示；升级用 scripts/upgrade-client.sh）
 # ------------------------------------------------------------
 set -Eeuo pipefail
 
@@ -83,18 +83,67 @@ fi
 for bin in kasmvncserver node curl; do
   command -v "$bin" >/dev/null 2>&1 || die "镜像缺少 $bin；这是预构建镜像，请用项目 Dockerfile 重新构建（docker compose build）"
 done
-[ -x "$APP_HOME/app/workbuddy" ] || die "镜像里没有 WorkBuddy 客户端（$APP_HOME/app/workbuddy）：请重建镜像（DEB_URL/DEB_SHA256 是构建参数，不是运行环境变量）"
 
-CLIENT_VERSION=""
-if [ -f /opt/wb/meta/client.env ]; then
-  CLIENT_VERSION="$(sed -n 's/^CLIENT_VERSION=//p' /opt/wb/meta/client.env 2>/dev/null | head -1 || true)"
+# ---------- 1.5) 选择客户端：热升级 overlay（app-overlay/current）严格高于镜像内置才生效 ----------
+IMAGE_META="$APP_HOME/meta/client.env"
+[ -f "$IMAGE_META" ] || IMAGE_META="/opt/wb/meta/client.env"
+IMAGE_VERSION="$(sed -n 's/^CLIENT_VERSION=//p' "$IMAGE_META" 2>/dev/null | head -1 || true)"
+OVERLAY_ROOT="$APP_HOME/app-overlay"
+version_gt() { # <a> <b>：a 是否严格高于 b（版本号用 sort -V 比较）
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ "$1" != "$2" ] && \
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+WORKBUDDY_APP_DIR="$APP_HOME/app"
+WORKBUDDY_META_FILE="$IMAGE_META"
+WORKBUDDY_APP_SOURCE="image"
+WORKBUDDY_APP_VERSION="$IMAGE_VERSION"
+if [ -e "$OVERLAY_ROOT/current" ]; then
+  OV_DIR="$(readlink -f "$OVERLAY_ROOT/current" 2>/dev/null || true)"
+  case "$OV_DIR" in
+    "$OVERLAY_ROOT"/*)
+      if [ -x "$OV_DIR/workbuddy" ] && [ -f "$OV_DIR/client.env" ]; then
+        OV_VER="$(sed -n 's/^CLIENT_VERSION=//p' "$OV_DIR/client.env" 2>/dev/null | head -1 || true)"
+        if [ -n "$OV_VER" ] && { [ -z "$IMAGE_VERSION" ] || version_gt "$OV_VER" "$IMAGE_VERSION"; }; then
+          WORKBUDDY_APP_DIR="$OV_DIR"
+          WORKBUDDY_META_FILE="$OV_DIR/client.env"
+          WORKBUDDY_APP_SOURCE="overlay"
+          WORKBUDDY_APP_VERSION="$OV_VER"
+        else
+          log "检测到热升级目录（${OV_VER:-未知}），但不高于镜像内置（${IMAGE_VERSION:-未知}），使用镜像内置客户端"
+        fi
+      else
+        log "警告：热升级目录不完整（$OV_DIR），忽略并使用镜像内置客户端"
+      fi
+      ;;
+    *) log "警告：热升级链接指向 app-overlay 之外（${OV_DIR:-空}），忽略" ;;
+  esac
 fi
-[ -n "$CLIENT_VERSION" ] && log "客户端版本：${CLIENT_VERSION}（镜像内 /opt/wb/meta/client.env）"
+[ -x "$WORKBUDDY_APP_DIR/workbuddy" ] || die "找不到 WorkBuddy 客户端（$WORKBUDDY_APP_DIR/workbuddy）：镜像或热升级目录不可用，请重建（DEB_URL/DEB_SHA256 是构建参数，不是运行环境变量）"
+if [ -n "$WORKBUDDY_APP_VERSION" ]; then
+  if [ "$WORKBUDDY_APP_SOURCE" = "overlay" ]; then
+    log "客户端版本：${WORKBUDDY_APP_VERSION}（热升级 ${WORKBUDDY_APP_DIR}；镜像内置 ${IMAGE_VERSION:-未知}）"
+  else
+    log "客户端版本：${WORKBUDDY_APP_VERSION}（镜像内 ${WORKBUDDY_META_FILE}）"
+  fi
+fi
+# 记录本次实际使用的客户端，供自动签到/CLI/状态页/selfcheck 读取
+state_quote() { printf '%s' "$1" | tr -d "'\n"; }
+mkdir -p "$APP_HOME/state"
+{
+  printf "WORKBUDDY_APP_DIR='%s'\n" "$(state_quote "$WORKBUDDY_APP_DIR")"
+  printf "WORKBUDDY_APP_SOURCE='%s'\n" "$(state_quote "$WORKBUDDY_APP_SOURCE")"
+  printf "WORKBUDDY_APP_VERSION='%s'\n" "$(state_quote "$WORKBUDDY_APP_VERSION")"
+  printf "WORKBUDDY_META_FILE='%s'\n" "$(state_quote "$WORKBUDDY_META_FILE")"
+  printf "WORKBUDDY_IMAGE_VERSION='%s'\n" "$(state_quote "$IMAGE_VERSION")"
+} > "$APP_HOME/state/app-current.env.tmp"
+mv -f "$APP_HOME/state/app-current.env.tmp" "$APP_HOME/state/app-current.env"
+chmod 600 "$APP_HOME/state/app-current.env" 2>/dev/null || true
+export WORKBUDDY_APP_DIR WORKBUDDY_APP_SOURCE WORKBUDDY_APP_VERSION WORKBUDDY_META_FILE WORKBUDDY_IMAGE_VERSION
 
 # 可选：把客户端程序设为只读（root 有 CAP_DAC_OVERRIDE，chmod 挡不住写入；仅作提示，勿当安全边界）
 if [ "${APP_READONLY:-off}" = "on" ] && [ -d "$APP_HOME/app" ]; then
   chmod -R a-w "$APP_HOME/app" 2>/dev/null || true
-  log "已尝试把客户端目录设为只读（APP_READONLY=on；root 下无效，升级请重建镜像）"
+  log "已尝试把客户端目录设为只读（APP_READONLY=on；root 下无效，升级用 scripts/upgrade-client.sh --hot 或 --rebuild）"
 fi
 
 # ---------- 2) DBus 会话 + 中文输入法 ----------
@@ -190,7 +239,8 @@ printf '%s\n' "$UPLOAD_TOKEN" > "$UPLOAD_TOKEN_FILE"
 chmod 600 "$UPLOAD_TOKEN_FILE" 2>/dev/null || true
 
 if [ -f "$APP_HOME/bootstrap/upload-server.mjs" ]; then
-  APP_HOME="$APP_HOME" INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$APP_HOME/meta/client.env" \
+  APP_HOME="$APP_HOME" INBOX="$APP_HOME/inbox" WORKSPACE="$APP_HOME/workspace" VERSION_FILE="$WORKBUDDY_META_FILE" \
+    WORKBUDDY_APP_SOURCE="$WORKBUDDY_APP_SOURCE" WORKBUDDY_IMAGE_VERSION="$IMAGE_VERSION" \
     UPLOAD_PORT="$UPLOAD_PORT" UPLOAD_TOKEN="$UPLOAD_TOKEN" \
     DESKTOP_PUBLIC_PORT="$DESKTOP_PUBLIC_PORT" DESKTOP_PUBLIC_URL="$DESKTOP_PUBLIC_URL" \
     nohup node "$APP_HOME/bootstrap/upload-server.mjs" \
@@ -368,8 +418,8 @@ apply_perf_profile() {
 }
 apply_perf_profile
 
-# xstartup 由 xstartup-kasm.sh 模板生成（/opt/wb → 实际 APP_HOME）
-sed "s#/opt/wb#$APP_HOME#g" "$APP_HOME/bootstrap/xstartup-kasm.sh" > "$HOME/.vnc/xstartup"
+# xstartup 由 xstartup-kasm.sh 模板生成（/opt/wb → 实际 APP_HOME；__WB_APP_DIR__ → 本次选中的客户端目录）
+sed "s#/opt/wb#$APP_HOME#g; s#__WB_APP_DIR__#$WORKBUDDY_APP_DIR#g" "$APP_HOME/bootstrap/xstartup-kasm.sh" > "$HOME/.vnc/xstartup"
 chmod +x "$HOME/.vnc/xstartup"
 
 # 容器重启后 /tmp 里的 X 锁与 socket 仍在，KasmVNC 会因此拒绝启动 —— 先清干净
@@ -453,22 +503,22 @@ check_client_update() {
   [ "$CHECK_CLIENT_UPDATE" = "off" ] && return 0
   local arch plat cur latest json host
   case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; *) arch=x64 ;; esac
-  cur="$CLIENT_VERSION"
+  cur="$WORKBUDDY_APP_VERSION"
   local ok=0
   for host in "$UPDATE_API" "https://www.workbuddy.cn/v2/update"; do
     json="$(curl -fsS --max-time 4 --connect-timeout 3 "$host?platform=workbuddy-linux-${arch}-deb" 2>/dev/null)" || continue
-    latest="$(printf '%s' "$json" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+    latest="$(printf '%s' "$json" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
     [ -n "$latest" ] || continue
     ok=1; break
   done
   [ "$ok" = 1 ] || return 0
   if [ -z "$cur" ] || [ "$latest" != "$cur" ]; then
-    log "提示：官方客户端版本 ${latest}（镜像内 ${cur:-未知}）；升级请重建镜像：docker compose build --build-arg WB_CACHE_BUST=$(date +%s) && docker compose up -d"
+    log "提示：官方客户端版本 ${latest}（当前 ${cur:-未知}，镜像内置 ${IMAGE_VERSION:-未知}）；热升级：bash scripts/upgrade-client.sh --hot；或重建镜像：bash scripts/upgrade-client.sh --rebuild"
     if [ -f "$APP_HOME/bootstrap/notify.mjs" ] && { [ -n "${NOTIFY_WEBHOOK_URL:-}" ] || [ -n "${NOTIFY_APPRISE_URL:-}" ]; }; then
       local nf="$APP_HOME/state/.notified-version"
       if [ "$(cat "$nf" 2>/dev/null || true)" != "$latest" ]; then
         printf '%s\n' "$latest" > "$nf" 2>/dev/null || true
-        node "$APP_HOME/bootstrap/notify.mjs" update "WorkBuddy 有新版本" "镜像内 ${cur:-未知}，官方最新 ${latest}；重建镜像即可升级（docker compose build --build-arg WB_CACHE_BUST=\$(date +%s) && docker compose up -d）" >/dev/null 2>&1 || true
+        node "$APP_HOME/bootstrap/notify.mjs" update "WorkBuddy 有新版本" "当前 ${cur:-未知}，官方最新 ${latest}；可运行 bash scripts/upgrade-client.sh --hot 热升级，或 --rebuild 重建镜像" >/dev/null 2>&1 || true
       fi
     fi
   fi
@@ -486,7 +536,7 @@ case "${AUTO_SIGNIN:-off}" in
       log "警告：AUTO_SIGNIN=on 但镜像缺少 python3（需重建镜像）"
     else
       APP_HOME="$APP_HOME" HOME="$HOME" \
-        WORKBUDDY_EXE="${WORKBUDDY_EXE:-$APP_HOME/app/workbuddy}" \
+        WORKBUDDY_EXE="${WORKBUDDY_EXE:-$WORKBUDDY_APP_DIR/workbuddy}" \
         AUTO_SIGNIN_LOG="$APP_HOME/logs/auto-signin.log" \
         AUTO_SIGNIN_STATE_DIR="$APP_HOME/state/auto-signin" \
         AUTO_SIGNIN_ACCOUNTS_DIR="$APP_HOME/state/auto-signin/accounts" \

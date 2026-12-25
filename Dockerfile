@@ -1,8 +1,8 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.2.0 .
-# 导出：docker save workbuddy-client:1.2.0 -o workbuddy-client-1.2.0-amd64.tar
+# 构建：docker build -t workbuddy-client:1.3.0 .
+# 导出：docker save workbuddy-client:1.3.0 -o workbuddy-client-1.3.0-amd64.tar
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
 #   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
@@ -164,6 +164,7 @@ RUN set -e; \
 
 # ---- 4) 启动脚本与配置（构建期固化，运行时不再写 /usr）----
 COPY docker/entrypoint.sh      /opt/wb/bootstrap/entrypoint.sh
+COPY docker/upgrade-client-inner.sh /opt/wb/bootstrap/upgrade-client-inner.sh
 COPY docker/kasmvnc.yaml       /opt/wb/bootstrap/kasmvnc.yaml
 COPY docker/xstartup-kasm.sh   /opt/wb/bootstrap/xstartup-kasm.sh
 COPY docker/upload-server.mjs  /opt/wb/bootstrap/upload-server.mjs
@@ -176,7 +177,7 @@ COPY docker/auto-signin/        /opt/wb/bootstrap/auto-signin/
 COPY docker/wb-chromium        /usr/local/bin/wb-chromium
 COPY docker/workbuddy.desktop  /usr/share/applications/workbuddy.desktop
 
-RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh /opt/wb/bootstrap/selfcheck.sh \
+RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/upgrade-client-inner.sh /opt/wb/bootstrap/xstartup-kasm.sh /opt/wb/bootstrap/healthcheck.sh /opt/wb/bootstrap/selfcheck.sh \
       /opt/wb/bootstrap/longscroll/scripts/longscroll.mjs \
       /opt/wb/bootstrap/auto-signin/run.sh /opt/wb/bootstrap/auto-signin/scheduler.mjs \
       /opt/wb/bootstrap/longscroll/scripts/longscroll-mcp.mjs \
@@ -185,10 +186,10 @@ RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/xstartup-kasm.sh 
     && for p in /usr/bin/chromium /usr/bin/chromium-browser; do \
          [ -e "$p" ] && [ ! -e "$p.orig" ] && mv "$p" "$p.orig" && ln -sf /usr/local/bin/wb-chromium "$p"; \
        done; \
-    mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace
+    mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace /opt/wb/app-overlay
 
 LABEL org.opencontainers.image.title="workbuddy-client" \
-      org.opencontainers.image.version="1.2.0" \
+      org.opencontainers.image.version="1.3.0" \
       org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]

@@ -43,7 +43,7 @@ command -v fcitx5 >/dev/null && fcitx5 -d > /opt/wb/logs/fcitx5.log 2>&1 &
 sleep 1
 
 cd "$HOME" || cd /tmp
-/opt/wb/app/workbuddy --no-sandbox --disable-gpu --disable-dev-shm-usage --ozone-platform=x11 \
+__WB_APP_DIR__/workbuddy --no-sandbox --disable-gpu --disable-dev-shm-usage --ozone-platform=x11 \
   >> /opt/wb/logs/workbuddy.log 2>&1 &
 APP_PID=$!
 

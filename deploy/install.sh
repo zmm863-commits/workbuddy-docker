@@ -72,7 +72,7 @@ fi
 
 cd "$TARGET"
 [ -f docker-compose.yml ] || die "缺少 docker-compose.yml"
-mkdir -p inbox workspace state
+mkdir -p inbox workspace state app
 chmod 700 state 2>/dev/null || true
 
 # ---------- 2) 密码（写 state/vnc-password.txt，不写进 compose） ----------

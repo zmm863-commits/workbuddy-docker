@@ -182,5 +182,5 @@ if [ "$badc" -gt 0 ]; then
   echo "  有失败项：按上面每条的「→ 修复」处理后再构建；构建日志：docker compose build（或 NAS 界面构建）"
   exit 1
 fi
-echo "  没有阻塞项；可构建：docker compose build && docker compose up -d（升级时加 --build-arg WB_CACHE_BUST=$(date +%s)）"
+echo "  没有阻塞项；可构建：docker compose build && docker compose up -d（升级客户端：bash scripts/upgrade-client.sh --hot 或 --rebuild）"
 exit 0

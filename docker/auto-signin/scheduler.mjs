@@ -22,7 +22,7 @@ import { notify } from '../notify.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_HOME = process.env.APP_HOME || '/opt/wb';
 const HOME_DIR = process.env.AUTO_SIGNIN_HOME || process.env.HOME || path.join(APP_HOME, 'home');
-const WORKBUDDY_EXE = process.env.WORKBUDDY_EXE || '/opt/wb/app/workbuddy';
+const WORKBUDDY_EXE = process.env.WORKBUDDY_EXE || path.join(APP_HOME, 'app', 'workbuddy');
 const PYTHON = process.env.AUTO_SIGNIN_PYTHON || 'python3';
 const SCRIPT = path.join(HERE, 'signin.py');
 const LOG = process.env.AUTO_SIGNIN_LOG || path.join(APP_HOME, 'logs', 'auto-signin.log');

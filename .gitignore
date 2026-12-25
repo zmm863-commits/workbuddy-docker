@@ -7,6 +7,7 @@ home/
 logs/
 state/
 inbox/
+app/
 vnc-password.txt
 
 # 构建与临时文件

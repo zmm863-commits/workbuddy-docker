@@ -656,6 +656,8 @@ async function statusPayload() {
     client: {
       version: cur, sha256: env.CLIENT_SHA256 || null, platform: env.CLIENT_PLATFORM || null,
       source: env.CLIENT_SOURCE || null, builtAt: env.BUILT_AT || null,
+      appSource: process.env.WORKBUDDY_APP_SOURCE || 'image',
+      imageVersion: process.env.WORKBUDDY_IMAGE_VERSION || null,
       latest: latest.version, updateAvailable: !!(cur && latest.version && cur !== latest.version), updateError: latest.error || null,
     },
     processes: { xvnc: procs.has('Xvnc'), workbuddy: procs.has('workbuddy') || procs.has('WorkBuddy'), fcitx5: procs.has('fcitx5') },

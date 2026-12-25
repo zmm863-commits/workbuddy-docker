@@ -10,13 +10,26 @@ warn(){ echo "  [--] $*"; }
 
 echo "=== WorkBuddy 容器自检 $(date '+%F %T') ==="
 
-# 1) 客户端版本
-if [ -f "$APP_HOME/meta/client.env" ]; then
-  vers="$(sed -n 's/^CLIENT_VERSION=//p' "$APP_HOME/meta/client.env" | head -1)"
-  sha="$(sed -n 's/^CLIENT_SHA256=//p' "$APP_HOME/meta/client.env" | head -1)"
-  pass "客户端版本：${vers:-未知}（sha256 ${sha:0:12}…）"
+# 1) 客户端版本（热升级 overlay 优先；state/app-current.env 由 entrypoint 写入）
+vers=""; sha=""; app_source="image"; app_dir="$APP_HOME/app"; meta_file="$APP_HOME/meta/client.env"
+if [ -f "$APP_HOME/state/app-current.env" ]; then
+  vers="$(sed -n 's/^WORKBUDDY_APP_VERSION=//p' "$APP_HOME/state/app-current.env" | head -1 | tr -d "'\"")"
+  app_source="$(sed -n 's/^WORKBUDDY_APP_SOURCE=//p' "$APP_HOME/state/app-current.env" | head -1 | tr -d "'\"")"
+  app_dir="$(sed -n 's/^WORKBUDDY_APP_DIR=//p' "$APP_HOME/state/app-current.env" | head -1 | tr -d "'\"")"
+  meta_file="$(sed -n 's/^WORKBUDDY_META_FILE=//p' "$APP_HOME/state/app-current.env" | head -1 | tr -d "'\"")"
+  [ -n "$app_source" ] || app_source="image"
+  [ -n "$meta_file" ] || meta_file="$APP_HOME/meta/client.env"
+fi
+if [ -f "$meta_file" ]; then
+  [ -n "$vers" ] || vers="$(sed -n 's/^CLIENT_VERSION=//p' "$meta_file" | head -1)"
+  sha="$(sed -n 's/^CLIENT_SHA256=//p' "$meta_file" | head -1)"
+  if [ "$app_source" = "overlay" ]; then
+    pass "客户端版本：${vers:-未知}（热升级 overlay：${app_dir}；sha256 ${sha:0:12}…）"
+  else
+    pass "客户端版本：${vers:-未知}（来源：image；sha256 ${sha:0:12}…）"
+  fi
 else
-  warn "没有 $APP_HOME/meta/client.env（旧镜像？）"
+  warn "没有 $APP_HOME/state/app-current.env 或 $APP_HOME/meta/client.env（旧镜像？）"
 fi
 
 # 2) 关键进程
@@ -89,10 +102,10 @@ if [ -n "${NOTIFY_WEBHOOK_URL:-}" ] || [ -n "${NOTIFY_APPRISE_URL:-}" ]; then pa
 # 7) 客户端更新
 if [ "${CHECK_CLIENT_UPDATE:-on}" != "off" ]; then
   arch="x64"; case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; esac
-  latest="$(curl -fsS --max-time 4 "${UPDATE_API:-https://copilot.tencent.com/v2/update}?platform=workbuddy-linux-${arch}-deb" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1 || true)"
+  latest="$(curl -fsS --max-time 4 "${UPDATE_API:-https://copilot.tencent.com/v2/update}?platform=workbuddy-linux-${arch}-deb" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)"
   if [ -n "$latest" ]; then
     if [ -n "${vers:-}" ] && [ "$latest" != "$vers" ]; then
-      warn "官方最新 $latest ≠ 镜像内 ${vers}（可重建镜像升级）"
+      warn "官方最新 $latest ≠ 当前 ${vers}（宿主机可热升级：bash scripts/upgrade-client.sh --hot，或重建镜像）"
     else
       pass "客户端已是最新（$latest）"
     fi

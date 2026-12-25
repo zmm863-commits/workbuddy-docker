@@ -11,6 +11,7 @@
 | | |
 |---|---|
 | 官方客户端 | 构建时从腾讯更新接口取最新 Linux 包，**强制 sha256 校验**并记录来源/版本/实际哈希；可用 build args 钉死版本 |
+| 客户端热升级（v1.3.0） | `scripts/upgrade-client.sh`：`--check` 查当前/最新；`--hot` 在容器内下载官方最新 deb、校验 sha256、检查依赖、解包到 `app/` 卷（`/opt/wb/app-overlay`）后重启，**失败自动回滚**，不动镜像与登录态；`--rollback` 回上一版本/镜像内置；`--rebuild` 自动带 `WB_CACHE_BUST` 重建镜像并校验。最多保留当前+上一版本 |
 | 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，分辨率自适应；编码默认按 20fps / 2 线程 / 关无损帧调过 |
 | 中文输入 | 内置 fcitx5 拼音（含配置工具），`Ctrl+Space` 切换；双向复制粘贴 |
 | 传文件 | 桌面右下角「📎 传文件」上传页：流式落盘、token 鉴权、同源/CSRF 校验、并发与大小上限；文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
@@ -110,8 +111,8 @@ bash install.sh --password '你的密码'
 | `RESOLUTION` / `FIXED_RESOLUTION` | `1440x900` / 空 | 空则跟随浏览器窗口；填 `1280x800` 之类则固定 |
 | `NODE_OPTIONS` | `--max-old-space-size=1024` | Node 堆上限（与 3g 内存限额匹配；大工作区可调大） |
 | `LONGSCROLL_MCP` | `on` | 启动时把长卷 MCP 合并写入 `~/.workbuddy/mcp.json`；`off` 关闭 |
-| `CHECK_CLIENT_UPDATE` | `on` | 启动后台查官方新版，有新版本只在日志提示重建镜像 |
-| `APP_READONLY` | `off` | 仅做 chmod 提示；root 下不构成写入限制，升级请重建镜像 |
+| `CHECK_CLIENT_UPDATE` | `on` | 启动后台查官方新版，有新版本只在日志提示（热升级 / 重建镜像） |
+| `APP_READONLY` | `off` | 仅做 chmod 提示；root 下不构成写入限制，升级用 `scripts/upgrade-client.sh` |
 
 端口：桌面 `23880`、上传页 `23881`（宿主侧可改，改完同步 `*_PUBLIC_PORT`；发布端口在 `.env` 用 `DESKTOP_PUBLIC_PORT` / `UPLOAD_PUBLISH_PORT`）。
 
@@ -152,19 +153,31 @@ bash scripts/auto-signin.sh bind work   # 多账号：绑定当前登录账号�
 
 ## 升级客户端
 
-客户端不在运行时自动更新；**重建镜像 = 升级**（`DEB_URL/DEB_SHA256` 等是构建参数，放 `build.args`）：
+客户端不在运行时自动更新；Linux 容器里有两种升级方式，都从官方更新接口取最新包并强制核对 sha256：
 
 ```bash
-# 跟随最新：改 build.args.WB_CACHE_BUST 为任意新值后重建
-docker compose build --build-arg WB_CACHE_BUST=$(date +%s)
-docker compose up -d
-# 或钉死某版本：给 DEB_URL + DEB_SHA256 后重建
+# 1) 先看当前版本 vs 官方最新（只读，不改任何东西）
+bash scripts/upgrade-client.sh --check
 
-# 没有构建环境：在别的机器构建并导入镜像 tar
-bash scripts/build-image.sh
+# 2) 热升级（推荐，约 1~3 分钟）：容器内下载 → sha256/依赖检查 → 解包到 app/ 卷 → 重启验证
+#    失败自动回滚；不动镜像、不动 home/ 登录态
+bash scripts/upgrade-client.sh --hot
+
+# 3) 重建镜像（约 10~15 分钟；自动带 WB_CACHE_BUST，不带会命中旧客户端缓存）
+bash scripts/upgrade-client.sh --rebuild
+# 或钉死某个官方包（成对）：
+bash scripts/upgrade-client.sh --rebuild --pin-url https://.../workbuddy.deb --pin-sha256 <sha256>
+
+# 4) 回滚热升级（回上一 overlay；没有上一版本则回镜像内置）
+bash scripts/upgrade-client.sh --rollback
 ```
 
-启动日志会打印镜像内客户端版本（`/opt/wb/meta/client.env` 记录版本、来源、实际 sha256）；若官方有新版本但未升级，日志会提示最新版本号。应用内点「更新」不会生效，请不要依赖。
+说明：
+
+- **热升级**需要 compose 带 `app` 卷挂载（v1.3.0 默认已带：`${DATA_DIR:-.}/app:/opt/wb/app-overlay`）。overlay 存在时，入口会优先使用**版本严格高于镜像内置**的客户端；重建镜像到同版本或更新版本后自动改用镜像内置版本。`app/` 不随备份打包，体积约 1~2GB/版本，最多保留 2 份。
+- **重建镜像**失败不影响旧镜像/当前容器；成功后自动 `docker compose up -d --force-recreate` 并等待 workbuddy 进程就绪，再比对官方最新版本。没有构建环境时仍可用 `bash scripts/build-image.sh` 在别处构建并导入镜像 tar（升级时记得带新的 `WB_CACHE_BUST`）。
+- 启动日志会打印当前客户端版本与来源（镜像内 `/opt/wb/meta/client.env` 或热升级目录）；`/status` 的 `client.appSource`/`client.imageVersion` 与 `selfcheck.sh` 也会显示来源。应用内点「更新」不会生效，请不要依赖。
+- 多实例用 `CONTAINER=<容器名> bash scripts/upgrade-client.sh ...`；`--rebuild` 需在含 `docker-compose.yml` 的部署项目目录运行。
 
 ## 目录
 
@@ -182,11 +195,12 @@ scripts/backup.sh       # 停容器 → 备份（--keep N 轮转，--encrypt age
 scripts/restore.sh      # 校验/解密/停容器/恢复/拉起（--dry-run 只校验）
 scripts/doctor.sh       # 构建/网络体检（BASE_IMAGE、apt、KasmVNC、更新接口、端口、磁盘）
 scripts/selfcheck.sh    # 宿主入口：docker exec 容器内自检
+scripts/upgrade-client.sh # 客户端升级：--check / --hot / --rebuild / --rollback
 scripts/cli.sh          # 实验性：内置 CodeBuddy CLI 无头入口（默认不启用，先真机验证）
 scripts/auto-signin.sh  # 可选自动签到：docker exec 手动查询/绑定/执行（AUTO_SIGNIN=off 时也能用）
 docker/auto-signin/     # 可选签到组件：上游 signin.py（MIT，UPSTREAM.md 固定提交）+ 本项目 scheduler.mjs / run.sh
 scripts/restart-daily.sh# 可选：每天重启（-t 30）
-docs/开发周期-v1.2.0-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
+docs/开发周期-v1.3.0-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
 ```
 
 ## 说明与边界
