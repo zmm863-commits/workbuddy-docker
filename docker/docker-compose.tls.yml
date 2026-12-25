@@ -15,6 +15,8 @@ services:
     environment:
       DESKTOP_PUBLIC_URL: "https://${WB_DOMAIN:?请在 .env 设 WB_DOMAIN}/"
       UPLOAD_PUBLIC_URL: "https://${WB_DOMAIN:?请在 .env 设 WB_DOMAIN}/inbox"
+      # 走 HTTPS 反代/公网时自动启用上传页 token（主 compose 默认 off 仅适合可信内网）
+      UPLOAD_AUTH: "on"
   caddy:
     # 默认走国内镜像源（与 Docker Hub 官方镜像同 digest；可设 CADDY_IMAGE 换源，如 dockerproxy.net/library/caddy:2-alpine 或 caddy:2-alpine）
     image: "${CADDY_IMAGE:-docker.m.daocloud.io/library/caddy:2-alpine}"
