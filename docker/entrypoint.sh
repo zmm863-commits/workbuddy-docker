@@ -9,8 +9,9 @@
 #
 # 环境变量（都有默认值）：
 #   VNC_USER            登录用户名，默认 root（可改成任意名字）
-#   VNC_PASSWORD        访问密码；留空则用 state/vnc-password.txt；文件也没有则首次随机生成并写入（不打印日志）
-#   VNC_PASSWORD_FILE   可选：从文件读取密码（优先于 VNC_PASSWORD）
+#   VNC_PASSWORD        访问密码（KasmVNC 要求至少 6 字节，不能含冒号/换行）；留空则用 state/vnc-password.txt；
+#                       文件也没有则首次随机生成并写入（不打印日志）；过短的配置会被忽略并回退，避免 KasmVNC 卡在交互提示
+#   VNC_PASSWORD_FILE   可选：从文件读取密码（优先于 VNC_PASSWORD；同样要求至少 6 字节、不含冒号/换行）
 #   RESOLUTION          自适应模式的初始分辨率，默认 1440x900
 #   FIXED_RESOLUTION    非空则固定该分辨率、不跟随浏览器窗口（例 1280x800）
 #   PERF_PROFILE        性能档位 lite | balanced | quality，默认 balanced
@@ -80,7 +81,7 @@ if [ -n "${PGID:-}" ]; then
 fi
 
 # ---------- 1) 预构建镜像自检 ----------
-for bin in kasmvncserver node curl; do
+for bin in kasmvncserver kasmvncpasswd node curl; do
   command -v "$bin" >/dev/null 2>&1 || die "镜像缺少 $bin；这是预构建镜像，请用项目 Dockerfile 重新构建（docker compose build）"
 done
 
@@ -301,11 +302,56 @@ inject_upload_button
 # ---------- 5) 访问密码（state/vnc-password.txt 持久化；重启复用；不打印明文） ----------
 #
 # 读取顺序：VNC_PASSWORD_FILE → VNC_PASSWORD(环境变量) → state/vnc-password.txt → 随机生成
+# KasmVNC 的 kasmvncpasswd 要求密码至少 6 字节；短密码会失败且不生成 ~/.kasmpasswd，
+# 随后 kasmvncserver 会停在交互式授权提示里直到超时。因此先校验，不可用的来源自动跳过。
 PASS_FILE="$APP_HOME/state/vnc-password.txt"
+VNC_PASSWORD_ENV="${VNC_PASSWORD:-}"
+VNC_PASSWORD=""
+PASS_SOURCE=""
+IGNORED_CONFIG_PASS=0
+
+# KasmVNC 最小长度按字节计（kasmvncpasswd 实测：2 个中文字符 = 6 字节可通过）
+kasm_pass_valid() {
+  local p="${1:-}" n
+  case "$p" in ""|*:*|*$'\n'*|*$'\r'*) return 1 ;; esac
+  n="$(printf '%s' "$p" | wc -c | tr -d '[:space:]')"
+  [ "${n:-0}" -ge 6 ]
+}
+kasm_pass_reason() {
+  local p="${1:-}" n
+  case "$p" in "") printf '为空' ; return 0 ;; esac
+  case "$p" in *:*|*$'\n'*|*$'\r'*) printf '包含冒号或换行' ; return 0 ;; esac
+  n="$(printf '%s' "$p" | wc -c | tr -d '[:space:]')"
+  if [ "${n:-0}" -lt 6 ]; then printf '长度不足 6 字节（KasmVNC 至少需要 6 位）'; fi
+}
+
 if [ -n "$VNC_PASSWORD_FILE" ] && [ -s "$VNC_PASSWORD_FILE" ]; then
-  VNC_PASSWORD="$(cat "$VNC_PASSWORD_FILE")"
-elif [ -z "$VNC_PASSWORD" ] && [ -s "$PASS_FILE" ]; then
-  VNC_PASSWORD="$(cat "$PASS_FILE")"
+  CANDIDATE="$(cat "$VNC_PASSWORD_FILE")"
+  if kasm_pass_valid "$CANDIDATE"; then
+    VNC_PASSWORD="$CANDIDATE"; PASS_SOURCE="VNC_PASSWORD_FILE"
+  else
+    IGNORED_CONFIG_PASS=1
+    log "警告：忽略 VNC_PASSWORD_FILE 中的访问密码（$(kasm_pass_reason "$CANDIDATE")）"
+  fi
+fi
+if [ -z "$VNC_PASSWORD" ] && [ -n "$VNC_PASSWORD_ENV" ]; then
+  if kasm_pass_valid "$VNC_PASSWORD_ENV"; then
+    VNC_PASSWORD="$VNC_PASSWORD_ENV"; PASS_SOURCE="VNC_PASSWORD"
+  else
+    IGNORED_CONFIG_PASS=1
+    log "警告：忽略 VNC_PASSWORD 环境变量的访问密码（$(kasm_pass_reason "$VNC_PASSWORD_ENV")）"
+  fi
+fi
+if [ -z "$VNC_PASSWORD" ] && [ -s "$PASS_FILE" ]; then
+  CANDIDATE="$(cat "$PASS_FILE")"
+  if kasm_pass_valid "$CANDIDATE"; then
+    VNC_PASSWORD="$CANDIDATE"; PASS_SOURCE="state/vnc-password.txt"
+    if [ "$IGNORED_CONFIG_PASS" = 1 ]; then
+      log "已改用 $PASS_FILE 里已有的有效访问密码（不打印）"
+    fi
+  else
+    log "警告：忽略 $PASS_FILE 里的旧访问密码（$(kasm_pass_reason "$CANDIDATE")），将重新生成"
+  fi
 fi
 if [ -z "$VNC_PASSWORD" ]; then
   # 不用 tr|head：pipefail 下 SIGPIPE 会让脚本直接退出
@@ -314,11 +360,9 @@ if [ -z "$VNC_PASSWORD" ]; then
   else
     VNC_PASSWORD="$(head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24)"
   fi
-  log "未设置访问密码，已随机生成并写入 $PASS_FILE（600；日志不打印）"
+  PASS_SOURCE="random"
+  log "未设置可用访问密码，已随机生成并写入 $PASS_FILE（600；日志不打印）"
 fi
-case "$VNC_PASSWORD" in
-  *:*|*$'\n'*) die "VNC_PASSWORD 不能包含冒号或换行（Basic 认证语法）" ;;
-esac
 printf '%s\n' "$VNC_PASSWORD" > "$PASS_FILE"
 chmod 600 "$PASS_FILE" 2>/dev/null || true
 
@@ -326,8 +370,19 @@ chmod 600 "$PASS_FILE" 2>/dev/null || true
 log "启动 KasmVNC（端口 ${KASM_PORT}，HTTP + Basic 认证，用户 ${VNC_USER}）"
 # 密码文件里可以存多个用户；先清空，保证只有 VNC_USER 这个账号有效（换用户名后旧账号立即失效）
 rm -f "$HOME/.kasmpasswd" 2>/dev/null || true
-printf '%s\n%s\n' "$VNC_PASSWORD" "$VNC_PASSWORD" | kasmvncpasswd -u "$VNC_USER" -w >/dev/null 2>&1 || true
+KASM_PASS_ERR="$TMPDIR/kasmvncpasswd.$$.err"
+if ! printf '%s\n%s\n' "$VNC_PASSWORD" "$VNC_PASSWORD" | kasmvncpasswd -u "$VNC_USER" -w >/dev/null 2>"$KASM_PASS_ERR"; then
+  KASM_PASS_MSG="$(tr '\r\n' '  ' < "$KASM_PASS_ERR" 2>/dev/null || true)"
+  KASM_PASS_MSG="${KASM_PASS_MSG:0:240}"
+  rm -f "$KASM_PASS_ERR" 2>/dev/null || true
+  die "kasmvncpasswd 创建 $HOME/.kasmpasswd 失败${KASM_PASS_MSG:+：$KASM_PASS_MSG}（用户 ${VNC_USER}；密码需至少 6 字节；请检查 $HOME 是否可写）"
+fi
+rm -f "$KASM_PASS_ERR" 2>/dev/null || true
 chmod 600 "$HOME/.kasmpasswd" 2>/dev/null || true
+if [ ! -s "$HOME/.kasmpasswd" ] || \
+   ! awk -F: -v u="$VNC_USER" '$1 == u { for (i = 3; i <= NF; i++) if ($i ~ /w/) found = 1 } END { exit(found ? 0 : 1) }' "$HOME/.kasmpasswd"; then
+  die "$HOME/.kasmpasswd 中没有带写权限的用户 ${VNC_USER}；KasmVNC 无法授权桌面操作（请检查 kasmvncpasswd 与 $HOME 权限）"
+fi
 mkdir -p "$HOME/.vnc"
 touch "$HOME/.vnc/.de-was-selected"
 
