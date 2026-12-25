@@ -108,9 +108,9 @@ cat <<EOF
 安装完成：$TARGET
 
   桌面    http://$IP:23880/    用户 root，密码 $PASS
-  传文件  http://$IP:23881/?token=<state/upload-token.txt>
-          或桌面右下角「📎 传文件」按钮（首次启动会生成 token）
-  密码文件 state/vnc-password.txt（600）；上传 token 在 state/upload-token.txt
+  传文件  http://$IP:23881/    （默认 UPLOAD_AUTH=off，无需 token；仅限可信内网）
+          或桌面右下角「📎 传文件」按钮
+  密码文件 state/vnc-password.txt（600）；设 UPLOAD_AUTH=on 才需要 state/upload-token.txt
   （也可以不改文件，改 docker-compose.yml 的 VNC_PASSWORD）
 
 安全提醒：23880/23881 只适合可信局域网；外网请走 VPN 或 HTTPS 反代。

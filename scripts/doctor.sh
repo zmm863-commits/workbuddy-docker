@@ -156,7 +156,7 @@ for d in state home workspace inbox logs; do
   if [ -d "$d" ]; then ok "目录 $d 存在"; else warn "目录 $d 不存在（首次启动会创建）"; fi
 done
 if [ -s state/vnc-password.txt ]; then ok "state/vnc-password.txt 已存在（$(wc -c < state/vnc-password.txt | tr -d ' ') 字节，权限 $(stat -c %a state/vnc-password.txt 2>/dev/null || echo '?')）"; else warn "state/vnc-password.txt 尚未生成（首次启动生成；权限应为 600）"; fi
-if [ -s state/upload-token.txt ]; then ok "state/upload-token.txt 已存在（$(wc -c < state/upload-token.txt | tr -d ' ') 字节）"; else warn "state/upload-token.txt 尚未生成（首次启动生成）"; fi
+if [ -s state/upload-token.txt ]; then ok "state/upload-token.txt 已存在（$(wc -c < state/upload-token.txt | tr -d ' ') 字节）"; else warn "state/upload-token.txt 尚未生成（默认 UPLOAD_AUTH=off 不需要 token；设 on 时首次启动生成）"; fi
 if [ -d home/.workbuddy ]; then
   if grep -q '"longscroll"' home/.workbuddy/mcp.json 2>/dev/null; then ok "长卷 MCP 已配置（home/.workbuddy/mcp.json）"; else warn "长卷 MCP 尚未配置（LONGSCROLL_MCP=on 时启动自动写）"; fi
 else

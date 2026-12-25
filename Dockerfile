@@ -1,8 +1,8 @@
 # WorkBuddy 官方客户端 · 预构建镜像（把依赖、KasmVNC、官方客户端全部烤进去）
 # 构建后创建容器是秒级，不再首次下载 1GB 东西。
 #
-# 构建：docker build -t workbuddy-client:1.3.0 .
-# 导出：docker save workbuddy-client:1.3.0 -o workbuddy-client-1.3.0-amd64.tar
+# 构建：docker build -t workbuddy-client:1.3.1 .
+# 导出：docker save workbuddy-client:1.3.1 -o workbuddy-client-1.3.1-amd64.tar
 #
 # 构建参数（compose 在 build.args 里传；docker build 用 --build-arg）：
 #   BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim  基础镜像（国内镜像源，与官方同 digest；直连 Docker Hub 可改回 debian:bookworm-slim）
@@ -192,7 +192,7 @@ RUN chmod +x /opt/wb/bootstrap/entrypoint.sh /opt/wb/bootstrap/upgrade-client-in
     mkdir -p /opt/wb/home /opt/wb/run /opt/wb/logs /opt/wb/state /opt/wb/inbox /opt/wb/workspace /opt/wb/app-overlay
 
 LABEL org.opencontainers.image.title="workbuddy-client" \
-      org.opencontainers.image.version="1.3.0" \
+      org.opencontainers.image.version="1.3.1" \
       org.opencontainers.image.description="WorkBuddy official Linux client in a container, accessed via browser (KasmVNC)"
 
 VOLUME ["/opt/wb/home", "/opt/wb/logs", "/opt/wb/state", "/opt/wb/inbox", "/opt/wb/workspace"]

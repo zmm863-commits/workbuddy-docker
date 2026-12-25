@@ -14,7 +14,8 @@
 | 客户端热升级（v1.3.0） | `scripts/upgrade-client.sh`：`--check` 查当前/最新；`--hot` 在容器内下载官方最新 deb、校验 sha256、检查依赖、解包到 `app/` 卷（`/opt/wb/app-overlay`）后重启，**失败自动回滚**，不动镜像与登录态；`--rollback` 回上一版本/镜像内置；`--rebuild` 自动带 `WB_CACHE_BUST` 重建镜像并校验。最多保留当前+上一版本 |
 | 浏览器访问 | KasmVNC 远程桌面，HTTP + Basic 认证，分辨率自适应；编码默认按 20fps / 2 线程 / 关无损帧调过 |
 | 中文输入 | 内置 fcitx5 拼音（含配置工具），`Ctrl+Space` 切换；双向复制粘贴 |
-| 传文件 | 桌面右下角「📎 传文件」上传页：流式落盘、token 鉴权、同源/CSRF 校验、并发与大小上限；文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
+| 传文件 | 桌面右下角「📎 传文件」上传页：流式落盘、同源/CSRF 校验、并发与大小上限；文件落进收件箱（VNC 本身没有文件通道，这是替代方案） |
+| 上传页鉴权可关（v1.3.1） | 默认 `UPLOAD_AUTH=off`：上传页/状态页免 token，按钮链接不带 token（仅限可信内网）；设 `UPLOAD_AUTH=on` 恢复 token 校验，按钮自动带 token；上传页「去 WorkBuddy 桌面」改为真实链接 |
 | 文件与状态页（v1.2.0） | 同一上传页升级为四个页签：**收件箱**（进度条、下载、删除、清空、总量配额 `INBOX_MAX_MB`、过期自动清理 `INBOX_KEEP_DAYS`）、**工作空间**（在 `/opt/wb/workspace` 内浏览/上传/下载/删除，不暴露 dotfiles/软链）、**状态**（客户端版本 vs 官方最新、进程、内存/磁盘、上传队列、长卷计数）、**剪贴板**（可选文本桥） |
 | 自检与通知（v1.2.0） | `scripts/doctor.sh` 构建/网络体检（源、apt、KasmVNC、更新接口、端口、磁盘，并给出可抄的 `build.args` 修复行）；`scripts/selfcheck.sh` 运行自检；可选 Webhook / Apprise 通知（健康检查失败、上传完成、新版客户端） |
 | 备份与恢复（v1.2.0） | `backup.sh` 支持保留最近 N 份（`--keep`）、`--encrypt`（age/gpg）；`restore.sh` 校验归档（拒绝对路径/`..`）、解密、停容器、恢复、拉起 |
@@ -23,10 +24,10 @@
 | 24h 常驻 | `restart: unless-stopped` + tini + 日志轮转 + 健康检查（Xvnc / workbuddy 进程 / Web / 上传服务） |
 | 性能可调 | `lite` / `balanced` / `quality` 三档（15 / 20 / 24fps + 编码线程 + 画质），按 NAS 的 CPU 取舍 |
 | 多架构 | x86_64 与 ARM64 都支持（官方客户端与 KasmVNC 都按架构取包） |
-| 密码与 token | 首次启动随机生成并写入 `state/`（600），**不打印到日志**；重启复用，不再每次重启换密码 |
+| 密码与 token | VNC 密码首次启动随机生成并写入 `state/`（600），**不打印到日志**；重启复用，不再每次重启换密码。上传 token 仅在 `UPLOAD_AUTH=on` 时使用 |
 | 自动签到（可选，v1.2.0） | 默认 `off`；`AUTO_SIGNIN=on` 后容器内每天 00:05 + 每 4 小时执行内置的第三方签到脚本（MIT，来源与固定提交见 `docker/auto-signin/UPSTREAM.md`）：领取本人 WorkBuddy 每日签到与成长中心奖励，支持多账号凭据快照；日志 `logs/auto-signin.log`，最近结果进 `/status` 的 `autoSignin`，仅领到奖励/异常时走通知通道。非官方接口、仅操作本人账号、默认不启用，风险自担 |
 | 长卷 LongScroll | 自带 WorkBuddy Skill + MCP 连接器：四段式工作笔记、交接锚点、窗口 BM25 回查、原始会话导入、固定规则与脱敏；v1.2.0 增加 `longscroll report` 周报（[复刻说明](docs/长卷复刻说明.md)） |
-| 安全默认 | 默认随机密码 + 上传 token；`no-new-privileges`、`cap_drop NET_RAW`；提供反代/VPN 文档 |
+| 安全默认 | 默认随机 VNC 密码；上传页默认免 token（仅可信内网）；暴露到反代/公网时设 `UPLOAD_AUTH=on`，并配 `no-new-privileges`、`cap_drop NET_RAW`；提供反代/VPN 文档 |
 
 ## 快速开始
 
@@ -47,12 +48,12 @@ bash install.sh --password '你的密码'
 
 首次构建 10~15 分钟（装依赖约 600MB + 下载客户端约 400~430MB），构建完容器自动启动。没有构建条件时也可在别的机器 `bash scripts/build-image.sh` 预构建后导入镜像 tar。
 
-**预构建镜像（可选）**：仓库带一个手动 GitHub Actions 工作流 `.github/workflows/prebuilt-image.yml`（Actions →「Prebuilt image (GHCR)」→ Run workflow，输入版本号），构建 `linux/amd64 + linux/arm64` 多架构镜像并推到 `ghcr.io/zmm863-commits/workbuddy-client:<版本>`。能访问 `ghcr.io` 的 NAS/机器可直接拉取，例如 v1.3.0：
+**预构建镜像（可选）**：仓库带一个手动 GitHub Actions 工作流 `.github/workflows/prebuilt-image.yml`（Actions →「Prebuilt image (GHCR)」→ Run workflow，输入版本号），构建 `linux/amd64 + linux/arm64` 多架构镜像并推到 `ghcr.io/zmm863-commits/workbuddy-client:<版本>`。能访问 `ghcr.io` 的 NAS/机器可直接拉取，例如 v1.3.1：
 
 ```bash
-docker pull ghcr.io/zmm863-commits/workbuddy-client:1.3.0
-docker tag ghcr.io/zmm863-commits/workbuddy-client:1.3.0 workbuddy-client:1.3.0
-# 之后按上面步骤创建项目（compose 的 image 已是 workbuddy-client:1.3.0，本地已有镜像会直接复用）
+docker pull ghcr.io/zmm863-commits/workbuddy-client:1.3.1
+docker tag ghcr.io/zmm863-commits/workbuddy-client:1.3.1 workbuddy-client:1.3.1
+# 之后按上面步骤创建项目（compose 的 image 已是 workbuddy-client:1.3.1，本地已有镜像会直接复用）
 ```
 
 访问不了 GHCR 时，仍可在别的机器 `bash scripts/build-image.sh` 生成可导入的 tar，或在 NAS 上直接构建。工作流在 GitHub 官方 runner 上构建：基础镜像走 Docker Hub、apt 走官方 Debian 源、KasmVNC 走 GitHub 直连，WorkBuddy 客户端仍从腾讯官方更新接口取最新版并校验 sha256，不依赖国内镜像源。
@@ -60,7 +61,7 @@ docker tag ghcr.io/zmm863-commits/workbuddy-client:1.3.0 workbuddy-client:1.3.0
 > **构建卡在 `load metadata … debian:bookworm-slim` / `dial tcp … i/o timeout`？** 这是拉不到 Docker Hub，不是 compose 的问题：
 > ① 新版默认已走国内镜像源 `docker.m.daocloud.io/library/debian:bookworm-slim`；若你网络连它也超时，换 `docker.1ms.run/library/debian:bookworm-slim` / `dockerproxy.net/library/debian:bookworm-slim` / `hub.rat.dev/library/debian:bookworm-slim`（可用性以实测为准），或给 NAS Docker 配镜像加速；② 或他机 `docker pull debian:bookworm-slim && docker save -o debian-bookworm-slim.tar debian:bookworm-slim` → NAS「镜像 → 导入」后重建。后续若卡在 KasmVNC 下载：新版会自动换 GitHub 代理（仍校验 sha256），也可把 deb 放进 `bootstrap/kasmvnc-cache/` 离线构建。完整步骤见 [部署说明 §3.6](deploy/部署说明.md)。
 
-打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码见 **`state/vnc-password.txt`**（或 `install.sh`/compose 里设的值），桌面里点 **Sign In** 用手机扫码登录。传文件点桌面右下角「📎 传文件」（自动带 token；token 也可在 `state/upload-token.txt` 查）。
+打开 `http://<NAS-IP>:23880/`，用户名 `VNC_USER`（默认 `root`）、密码见 **`state/vnc-password.txt`**（或 `install.sh`/compose 里设的值），桌面里点 **Sign In** 用手机扫码登录。传文件点桌面右下角「📎 传文件」（默认 `UPLOAD_AUTH=off`，无需 token；设 `UPLOAD_AUTH=on` 时会自动带 token）。
 
 完整步骤、配置项、排障见 **[部署说明](deploy/部署说明.md)**；外网访问/反代/安全见 **[反向代理与安全](docs/反向代理与安全.md)**；想找现成 Skill、定时任务模板，见 **[生态与扩展](docs/生态与扩展.md)**。
 
@@ -101,7 +102,8 @@ docker tag ghcr.io/zmm863-commits/workbuddy-client:1.3.0 workbuddy-client:1.3.0
 | `VNC_USER` | `root` | 登录用户名，改后旧用户名立即失效 |
 | `VNC_PASSWORD` | 空 | 登录密码；留空=用 `state/vnc-password.txt`（文件不存在才首次随机生成，写 600，不打印日志）；填了=每次启动写回该文件 |
 | `VNC_PASSWORD_FILE` | 空 | 可选：从容器内文件读密码（compose secrets），优先于 `VNC_PASSWORD` |
-| `UPLOAD_TOKEN` | 空 | 上传页 token；留空=用/生成 `state/upload-token.txt` |
+| `UPLOAD_AUTH` | `off` | 上传页鉴权：`off` = 不要求 token、按钮不带 token（仅限可信内网）；`on` = 要求 token，桌面按钮自动带 |
+| `UPLOAD_TOKEN` | 空 | 上传页 token（仅 `UPLOAD_AUTH=on` 时使用）；留空=用/生成 `state/upload-token.txt` |
 | `UPLOAD_PUBLIC_PORT` | `23881` | 设 `none` = 不注入「传文件」按钮、不打提示（文件走 SMB 收件箱） |
 | `UPLOAD_PUBLISH_PORT` | `23881` | compose 发布到宿主机的端口（`ports` 左边）；多实例时与 `UPLOAD_PUBLIC_PORT` 一起改 |
 | `INBOX_MAX_MB` | `0` | 收件箱总容量配额（MB，0=不限）；超出时上传 413 |
@@ -134,7 +136,7 @@ bash scripts/doctor.sh
 
 # 运行自检（容器内 Xvnc/workbuddy/fcitx5 进程、服务、凭据、长卷、更新）
 bash scripts/selfcheck.sh
-# 或者直接看状态页：http://<NAS-IP>:23881/status?token=<state/upload-token.txt>（页面「状态」页签）
+# 或者直接看状态页：http://<NAS-IP>:23881/status（UPLOAD_AUTH=on 时加 ?token=<state/upload-token.txt>；页面「状态」页签）
 
 # 文件页：桌面「📎 传文件」按钮进入 → 收件箱 / 工作空间 / 状态 / 剪贴板
 # 收件箱/work空间管理：页面上直接下载/删除；配额与过期清理在 compose 里设 INBOX_MAX_MB / INBOX_KEEP_DAYS
@@ -211,7 +213,7 @@ scripts/cli.sh          # 实验性：内置 CodeBuddy CLI 无头入口（默认
 scripts/auto-signin.sh  # 可选自动签到：docker exec 手动查询/绑定/执行（AUTO_SIGNIN=off 时也能用）
 docker/auto-signin/     # 可选签到组件：上游 signin.py（MIT，UPSTREAM.md 固定提交）+ 本项目 scheduler.mjs / run.sh
 scripts/restart-daily.sh# 可选：每天重启（-t 30）
-docs/开发周期-v1.3.0-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
+docs/开发周期-v1.3.1-*.md # 本周期的技术文档（全部改动/理由/验证/未完成项）
 ```
 
 ## 说明与边界
